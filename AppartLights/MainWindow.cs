@@ -56,7 +56,6 @@ public sealed class MainWindow : Window
     private int customFalloffType = 2;
     private float customFalloff = 1.1f;
     private float customLen = 3f, customYaw, customPitch;
-    private List<string> customDiff = new();
 
     private void SelectLight(nint addr)
     {
@@ -74,58 +73,117 @@ public sealed class MainWindow : Window
         customLen = sc.X;
     }
 
-    private void DrawCustomTest()
+    // ---------- custom lights: add / edit ----------
+
+    private bool editing;
+    private bool choosingType;
+
+    private void BeginEdit(nint addr)
     {
-        ImGui.TextWrapped("Create your own lights (round, spot, panel, LED strip). They are saved per apartment and come back when you enter it again.");
+        SelectLight(addr);
+        editing = true;
+        choosingType = false;
+        var g = plugin.Gizmo;
+        g.Enabled = true;
+        g.Outline = true;
+        g.Target = addr;
+    }
+
+    private void EndEdit()
+    {
+        editing = false;
+        choosingType = false;
+        customSel = 0;
+        var g = plugin.Gizmo;
+        g.Enabled = false;
+        g.Outline = false;
+        g.Target = 0;
+    }
+
+    public override void OnClose() => EndEdit();
+
+    private void SpawnLight(int shape)
+    {
         var c = plugin.Custom;
-        if (!c.Ready) { ImGui.TextColored(new Vector4(1f, 0.4f, 0.4f, 1f), "Unavailable: " + c.Status); ImGui.Separator(); return; }
-        if (customSel != 0 && !c.Created.Contains(customSel)) customSel = 0;
-        if (customSel == 0 && c.Created.Count > 0) SelectLight(c.Created[c.Created.Count - 1]); // e.g. after the lights were restored
-        ImGui.SetNextItemWidth(160f);
-        ImGui.SliderFloat("Height##ch", ref customH, -1f, 4f, "%.1f m");
-        if (ImGui.Button("Create a light here"))
+        customShape = shape;
+        customRgb = Vector3.One; customInt = 1f; customRange = 8f; customFalloffType = 2; customFalloff = 1.1f;
+        customLen = 3f; customYaw = 0f; customPitch = 0f;
+        var pp = Plugin.ObjectTable.LocalPlayer?.Position ?? default;
+        var addr = c.Create(pp + new Vector3(0f, customH, 0f), customRgb, customInt, customRange, plugin.Scanner.RoomLightParent, (uint)customShape, customLen, customYaw, customPitch, (uint)customFalloffType, customFalloff);
+        if (addr == 0) { customMsg = "Failed: " + c.Status; choosingType = false; return; }
+        plugin.Store.Names[addr] = plugin.Store.NewName();
+        openGroups.Add("__mylights");
+        customMsg = "";
+        BeginEdit(addr);
+    }
+
+    // "Add light" button at the top of the Lights tab.
+    private void DrawAddLight()
+    {
+        var c = plugin.Custom;
+        if (!c.Ready) { ImGui.TextColored(new Vector4(1f, 0.4f, 0.4f, 1f), "Custom lights unavailable: " + c.Status); return; }
+        if (editing) return;
+        if (!choosingType)
         {
-            var pp = Plugin.ObjectTable.LocalPlayer?.Position ?? default;
-            customSel = c.Create(pp + new Vector3(0f, customH, 0f), customRgb, customInt, customRange, plugin.Scanner.RoomLightParent, (uint)customShape, customLen, customYaw, customPitch, (uint)customFalloffType, customFalloff);
-            if (customSel != 0) plugin.Store.Names[customSel] = plugin.Store.NewName();
-            customMsg = customSel != 0 ? "Light created." : "Failed: " + c.Status;
+            if (ImGui.Button("Add light")) choosingType = true;
+            if (customMsg.Length > 0) { ImGui.SameLine(); ImGui.TextDisabled(customMsg); }
+            return;
         }
+        ImGui.TextUnformatted("Which type of light?");
+        if (ImGui.Button("Round")) SpawnLight(2);
         ImGui.SameLine();
-        if (ImGui.Button("Delete all")) { c.DestroyAll(); plugin.Store.ForgetAll(); customSel = 0; customMsg = "Deleted."; }
+        if (ImGui.Button("Spot")) SpawnLight(3);
+        ImGui.SameLine();
+        if (ImGui.Button("Panel")) SpawnLight(4);
+        ImGui.SameLine();
+        if (ImGui.Button("LED strip")) SpawnLight(5);
+        ImGui.SameLine();
+        if (ImGui.Button("Cancel##addc")) choosingType = false;
+    }
+
+    // Settings of the light being added / edited. The gizmo and the outline only exist while this is open.
+    private void DrawLightEditor()
+    {
+        var c = plugin.Custom;
+        var store = plugin.Store;
+        var g = plugin.Gizmo;
+        if (customSel == 0 || !c.Created.Contains(customSel)) { EndEdit(); return; }
+        g.Enabled = true;
+        g.Outline = true;
+        g.Target = customSel;
+
+        ImGui.TextColored(new Vector4(0.4f, 0.9f, 1f, 1f), "Editing a light: place it with the gizmo, set it up, then click Done.");
+        if (ImGui.Button("Done##ed")) { EndEdit(); return; }
+        ImGui.SameLine();
+        var selOn = store.IsOn(customSel);
+        if (ImGui.Checkbox("On##edon", ref selOn)) store.SetOn(customSel, selOn);
+        ImGui.SameLine();
+        if (ImGui.Button("Delete this light##eddel")) { c.Destroy(customSel); store.Forget(customSel); EndEdit(); return; }
+
+        var nm = store.NameOf(customSel);
+        ImGui.SetNextItemWidth(200f);
+        if (ImGui.InputText("Name##edn", ref nm, 40)) store.Names[customSel] = nm;
+
         var shapeNames = new[] { "Round (point)", "Spot (cone)", "Flat (panel)", "Line (LED strip)" };
         var shapeIdx = customShape - 2;
         ImGui.SetNextItemWidth(200f);
-        if (ImGui.Combo("Shape##cs", ref shapeIdx, shapeNames, shapeNames.Length))
+        if (ImGui.Combo("Type##cs", ref shapeIdx, shapeNames, shapeNames.Length))
         {
             customShape = shapeIdx + 2;
-            if (customSel != 0) // changer de forme = on recree la lumiere au meme endroit
-            {
-                var pos = c.GetPosition(customSel);
-                var keepName = plugin.Store.NameOf(customSel);
-                var keepFx = plugin.Store.FxOf(customSel);
-                plugin.Store.Forget(customSel);
-                c.Destroy(customSel);
-                customSel = c.Create(pos, customRgb, customInt, customRange, plugin.Scanner.RoomLightParent, (uint)customShape, customLen, customYaw, customPitch, (uint)customFalloffType, customFalloff);
-                if (customSel != 0) { plugin.Store.Names[customSel] = keepName; plugin.Store.Fx[customSel] = keepFx; if (keepFx.Off) c.SetIntensity(customSel, 0f); }
-            }
+            // changing the type = the light is recreated at the same place
+            var pos = c.GetPosition(customSel);
+            var keepName = store.NameOf(customSel);
+            var keepFx = store.FxOf(customSel);
+            store.Forget(customSel);
+            c.Destroy(customSel);
+            customSel = c.Create(pos, customRgb, customInt, customRange, plugin.Scanner.RoomLightParent, (uint)customShape, customLen, customYaw, customPitch, (uint)customFalloffType, customFalloff);
+            if (customSel == 0) { EndEdit(); return; }
+            store.Names[customSel] = keepName;
+            store.Fx[customSel] = keepFx;
+            if (keepFx.Off) c.SetIntensity(customSel, 0f);
+            g.Target = customSel;
         }
-        var store = plugin.Store;
-        foreach (var addr in c.Created.ToArray())
-            if (ImGui.Selectable($"{store.NameOf(addr)}##ml{addr}", addr == customSel)) SelectLight(addr);
-        if (customSel != 0 && c.Created.Contains(customSel))
-        {
-            var nm = store.NameOf(customSel);
-            var selOn = store.IsOn(customSel);
-            if (ImGui.Checkbox("On##mlon", ref selOn)) store.SetOn(customSel, selOn);
-            ImGui.SameLine();
-            ImGui.SetNextItemWidth(200f);
-            if (ImGui.InputText("Name##mln", ref nm, 40)) store.Names[customSel] = nm;
-            ImGui.SameLine();
-            if (ImGui.Button("Delete this light##mld")) { c.Destroy(customSel); store.Forget(customSel); customSel = 0; }
-        }
-        if (store.Status.Length > 0) ImGui.TextDisabled(store.Status);
-        var g = plugin.Gizmo;
-        g.Target = customSel;
+
         if (g.Changed)
         {
             g.Changed = false;
@@ -135,60 +193,49 @@ public sealed class MainWindow : Window
             customPitch = MathF.Asin(Math.Clamp(-fwd.Y, -1f, 1f)) * 180f / MathF.PI;
             customLen = gs.X;
         }
-        var pOn = g.PictoBar;
-        if (ImGui.Checkbox("LED bars (3D, hidden by walls)##gpc", ref pOn)) g.PictoBar = pOn;
-        if (g.PictoBar)
+
+        if (ImGui.RadioButton("Move##gt", g.Op == ImGuizmoOperation.Translate)) g.Op = ImGuizmoOperation.Translate;
+        ImGui.SameLine();
+        if (ImGui.RadioButton("Rotate##gr", g.Op == ImGuizmoOperation.Rotate)) g.Op = ImGuizmoOperation.Rotate;
+        if (customShape == 5)
         {
-            var pw = g.PictoHideBehindWalls;
-            if (ImGui.Checkbox("Hide behind walls##gpw", ref pw)) g.PictoHideBehindWalls = pw;
-            var ph = g.PictoHalfWidth;
-            ImGui.SetNextItemWidth(200f);
-            if (ImGui.SliderFloat("Half-width (m)##gph", ref ph, 0f, 0.2f, "%.3f")) g.PictoHalfWidth = ph;
-            var pp = g.PictoPx;
-            ImGui.SetNextItemWidth(200f);
-            if (ImGui.SliderFloat("Thickness (px)##gpp", ref pp, 1f, 30f, "%.1f")) g.PictoPx = pp;
-            ImGui.TextDisabled(g.PictoStatus);
-        }
-        var oOn = g.Outline;
-        if (ImGui.Checkbox("Outline (shape + range)##go", ref oOn)) g.Outline = oOn;
-        var gOn = g.Enabled;
-        if (ImGui.Checkbox("Gizmo: place with the mouse##gz", ref gOn)) g.Enabled = gOn;
-        if (g.Enabled)
-        {
-            ImGui.SameLine();
-            if (ImGui.RadioButton("Move##gt", g.Op == ImGuizmoOperation.Translate)) g.Op = ImGuizmoOperation.Translate;
-            ImGui.SameLine();
-            if (ImGui.RadioButton("Rotate##gr", g.Op == ImGuizmoOperation.Rotate)) g.Op = ImGuizmoOperation.Rotate;
             ImGui.SameLine();
             if (ImGui.RadioButton("Length##gs", g.Op == ImGuizmoOperation.ScaleX)) g.Op = ImGuizmoOperation.ScaleX;
         }
+        else if (g.Op == ImGuizmoOperation.ScaleX) g.Op = ImGuizmoOperation.Translate;
+        ImGui.SameLine();
+        if (ImGui.Button("Bring it here##edhere"))
+        {
+            var pp = Plugin.ObjectTable.LocalPlayer?.Position ?? default;
+            c.SetPosition(customSel, pp + new Vector3(0f, customH, 0f));
+        }
+
         var colorChanged = ImGui.ColorEdit3("Color##cc", ref customRgb, ImGuiColorEditFlags.NoInputs);
         var changed = colorChanged;
-        if (colorChanged && customSel != 0) plugin.Store.ColorPicked(customSel, customRgb);
-        if (customSel != 0 && c.Created.Contains(customSel))
+        if (colorChanged) store.ColorPicked(customSel, customRgb);
+        var fx = store.FxOf(customSel);
+        var rgbOn = fx.On;
+        ImGui.SameLine();
+        if (ImGui.Checkbox("RGB##crgb", ref rgbOn)) store.SetRainbow(customSel, rgbOn);
+        if (fx.On)
         {
-            var fx = plugin.Store.FxOf(customSel);
-            var rgbOn = fx.On;
-            ImGui.SameLine();
-            if (ImGui.Checkbox("RGB##crgb", ref rgbOn)) plugin.Store.SetRainbow(customSel, rgbOn);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Rainbow (local for now: other players do not see it)");
-            if (fx.On)
-            {
-                var per = fx.Period;
-                ImGui.SetNextItemWidth(160f);
-                if (ImGui.SliderFloat("Cycle duration##crp", ref per, 1f, 60f, "%.0f s")) fx.Period = per;
-                var wav = fx.Wave;
-                ImGui.SetNextItemWidth(160f);
-                if (ImGui.SliderFloat("Wave##crw", ref wav, 0f, 1f, "%.2f")) fx.Wave = wav;
-            }
+            var per = fx.Period;
+            ImGui.SetNextItemWidth(160f);
+            if (ImGui.SliderFloat("Cycle duration##crp", ref per, 1f, 60f, "%.0f s")) fx.Period = per;
+            var wav = fx.Wave;
+            ImGui.SetNextItemWidth(160f);
+            if (ImGui.SliderFloat("Wave##crw", ref wav, 0f, 1f, "%.2f")) fx.Wave = wav;
         }
         var fallNames = new[] { "Linear (soft)", "Quadratic", "Cubic (sharp)" };
         ImGui.SetNextItemWidth(200f);
         changed |= ImGui.Combo("Light falloff##cf", ref customFalloffType, fallNames, fallNames.Length);
         ImGui.SetNextItemWidth(200f);
         changed |= ImGui.SliderFloat("Falloff hardness##cd", ref customFalloff, 0.1f, 8f, "%.1f");
-        ImGui.SetNextItemWidth(200f);
-        changed |= ImGui.SliderFloat("Length (line)##cl", ref customLen, 0.2f, 20f, "%.1f m");
+        if (customShape == 5)
+        {
+            ImGui.SetNextItemWidth(200f);
+            changed |= ImGui.SliderFloat("Length##cl", ref customLen, 0.2f, 20f, "%.1f m");
+        }
         ImGui.SetNextItemWidth(200f);
         changed |= ImGui.SliderFloat("Orientation (rotate)##cy", ref customYaw, -180f, 180f, "%.0f deg");
         ImGui.SetNextItemWidth(200f);
@@ -197,22 +244,30 @@ public sealed class MainWindow : Window
         changed |= ImGui.SliderFloat("Intensity##ci", ref customInt, 0f, 10f, "%.2f");
         ImGui.SetNextItemWidth(200f);
         changed |= ImGui.SliderFloat("Range (glow thickness)##cr", ref customRange, 0.2f, 50f, "%.1f m");
-        if (changed && customSel != 0)
+        if (changed)
         {
             var offNow = !store.IsOn(customSel);
             if (offNow) store.FxOf(customSel).RealIntensity = customInt;
             c.Update(customSel, customRgb, offNow ? 0f : customInt, customRange, customLen, customYaw, customPitch, (uint)customFalloffType, customFalloff);
         }
-        if (customSel != 0 && ImGui.Button("Bring the last one here"))
+
+        if (ImGui.CollapsingHeader("Display (LED bar, outline)##eddisp"))
         {
-            var pp = Plugin.ObjectTable.LocalPlayer?.Position ?? default;
-            c.SetPosition(customSel, pp + new Vector3(0f, customH, 0f));
+            var pOn = g.PictoBar;
+            if (ImGui.Checkbox("LED bars (3D, hidden by walls)##gpc", ref pOn)) g.PictoBar = pOn;
+            if (g.PictoBar)
+            {
+                var pw = g.PictoHideBehindWalls;
+                if (ImGui.Checkbox("Hide behind walls##gpw", ref pw)) g.PictoHideBehindWalls = pw;
+                var ph = g.PictoHalfWidth;
+                ImGui.SetNextItemWidth(200f);
+                if (ImGui.SliderFloat("Half-width (m)##gph", ref ph, 0f, 0.2f, "%.3f")) g.PictoHalfWidth = ph;
+                var pp2 = g.PictoPx;
+                ImGui.SetNextItemWidth(200f);
+                if (ImGui.SliderFloat("Thickness (px)##gpp", ref pp2, 1f, 30f, "%.1f")) g.PictoPx = pp2;
+            }
         }
-        ImGui.TextDisabled($"{c.Created.Count} light(s) created. {customMsg}");
-        if (customSel != 0) ImGui.TextDisabled(c.Info(customSel));
-        if (ImGui.Button("Compare with a room light")) customDiff = c.Diff(customSel, plugin.Scanner.RoomLightGfx);
-        foreach (var d in customDiff.Take(40)) ImGui.TextUnformatted(d);
-        ImGui.Separator();
+        if (store.Status.Length > 0) ImGui.TextDisabled(store.Status);
     }
 
     private void DrawDiagnostic()
@@ -452,7 +507,7 @@ public sealed class MainWindow : Window
         if (ImGui.SmallButton("All off")) { Bulk(lamps, s => s.On = false); foreach (var a in plugin.Custom.Created.ToArray()) plugin.Store.SetOn(a, false); }
         ImGui.SameLine();
         if (ImGui.SmallButton("All RGB")) { Bulk(lamps.Where(l => l.Lights.Count > 0), s => { s.On = true; s.Rainbow = true; }); foreach (var a in plugin.Custom.Created.ToArray()) { plugin.Store.SetOn(a, true); plugin.Store.SetRainbow(a, true); } }
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Rainbow on every lamp that has a light (local for now)");
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Rainbow on every lamp that has a light");
         ImGui.SameLine();
         if (ImGui.SmallButton("Stop RGB")) { Bulk(lamps.Where(l => l.Lights.Count > 0), s => s.Rainbow = false); foreach (var a in plugin.Custom.Created.ToArray()) plugin.Store.SetRainbow(a, false); }
         ImGui.SameLine();
@@ -506,7 +561,8 @@ public sealed class MainWindow : Window
             var on = st.IsOn(a);
             if (ImGui.Checkbox($"##mon{a}", ref on)) st.SetOn(a, on);
             ImGui.SameLine();
-            ImGui.TextUnformatted(st.NameOf(a));
+            if (ImGui.Selectable($"{st.NameOf(a)}##mname{a}", editing && customSel == a, ImGuiSelectableFlags.None, new Vector2(150f, 0f))) BeginEdit(a);
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Click to edit this light");
             ImGui.SameLine(190f);
             var inten = st.IntensityOf(a);
             ImGui.SetNextItemWidth(110f);
@@ -519,7 +575,7 @@ public sealed class MainWindow : Window
             var rgb = fx.On;
             if (ImGui.Checkbox($"RGB##mrgb{a}", ref rgb)) st.SetRainbow(a, rgb);
         }
-        ImGui.TextDisabled("Position, shape and rotation: My lights tab.");
+        ImGui.TextDisabled("Click a light's name to edit its position, shape and settings.");
         ImGui.Unindent(24f);
         ImGui.Spacing();
     }
@@ -591,7 +647,7 @@ public sealed class MainWindow : Window
                         ImGui.SameLine();
                         var rgb = withLights.All(l => cfg.Lamps.TryGetValue(l.Key, out var rs) && rs.Rainbow);
                         if (ImGui.Checkbox($"RGB##grgb{g.Name}", ref rgb)) Bulk(withLights, s => s.Rainbow = rgb);
-                        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Rainbow (local for now: other players do not see it)");
+                        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Rainbow (synced with the room)");
                     }
 
                     if (!open) continue;
@@ -694,6 +750,12 @@ public sealed class MainWindow : Window
 
         if (ImGui.BeginTabItem("Lights"))
         {
+            DrawAddLight();
+            if (editing)
+            {
+                DrawLightEditor();
+                ImGui.Separator();
+            }
             if (lamps.Count == 0 && plugin.Custom.Created.Count == 0)
                 ImGui.TextWrapped("No lamp found. Go to your apartment (housing interior).");
             else
@@ -704,11 +766,6 @@ public sealed class MainWindow : Window
         if (ImGui.BeginTabItem("Sync"))
         {
             DrawSync();
-            ImGui.EndTabItem();
-        }
-        if (ImGui.BeginTabItem("My lights"))
-        {
-            DrawCustomTest();
             ImGui.EndTabItem();
         }
         if (ImGui.BeginTabItem("Hide"))
