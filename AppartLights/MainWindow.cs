@@ -550,31 +550,89 @@ public sealed class MainWindow : Window
         var cfg = plugin.Config;
         var sync = plugin.Sync;
 
-        Section("Room");
-        ImGui.TextWrapped("Other players need this plugin and the same room code. Your settings go through a relay server.");
+        Section("Rooms");
+        ImGui.TextWrapped("A room is a code you share with friends: they see what you do in the apartments that use it. Make one room per group of friends, then pick the room of each apartment below.");
         ImGui.Spacing();
-        var room = cfg.SyncRoom;
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted("Room code");
-        ImGui.SameLine(LabelW);
-        ImGui.SetNextItemWidth(300f);
-        if (ImGui.InputTextWithHint("##room", "at least 6 characters", ref room, 64, ImGuiInputTextFlags.Password)) { cfg.SyncRoom = room; plugin.Save(); }
-        Tip("Share it with your friends: it is the password of the room. Use a long one.");
 
-        ImGui.Spacing();
-        if (!sync.Running)
+        RoomInfo? del = null;
+        foreach (var r in cfg.Rooms)
         {
-            if (PrimaryBtn(FontAwesomeIcon.Plug, "Connect", "conn")) { cfg.SyncEnabled = true; plugin.Save(); sync.Start(); }
+            ImGui.PushID(r.Id);
+            var en = r.Enabled;
+            if (ImGui.Checkbox("##en", ref en)) { r.Enabled = en; plugin.Save(); sync.Refresh(); }
+            Tip("Connected while checked.");
+            ImGui.SameLine();
+            var name = r.Name;
+            ImGui.SetNextItemWidth(110f);
+            if (ImGui.InputTextWithHint("##name", "name", ref name, 32)) { r.Name = name; plugin.Save(); }
+            ImGui.SameLine();
+            var code = r.Code;
+            ImGui.SetNextItemWidth(150f);
+            if (ImGui.InputTextWithHint("##code", "code (6+ chars)", ref code, 64, ImGuiInputTextFlags.Password)) { r.Code = code; plugin.Save(); }
+            if (ImGui.IsItemDeactivatedAfterEdit()) sync.Refresh();
+            Tip("Share it with your friends: it is the password of the room. Use a long one.");
+            ImGui.SameLine();
+            var ro = r.ReadOnly;
+            if (ImGui.Checkbox("Read only", ref ro)) { r.ReadOnly = ro; plugin.Save(); }
+            Tip("You see what the others do in this room, but nothing you do is sent to it.");
+            ImGui.SameLine();
+            if (!r.Enabled) ImGui.TextColored(Muted, "off");
+            else if (sync.IsConnected(r.Id)) ImGui.TextColored(Good, $"{sync.PeersOf(r.Id)} online");
+            else ImGui.TextColored(Muted, sync.StatusOf(r.Id));
+            ImGui.SameLine();
+            if (IconBtn(FontAwesomeIcon.Trash, "Delete this room", "delroom")) del = r;
+            ImGui.PopID();
+        }
+        if (del != null)
+        {
+            cfg.Rooms.Remove(del);
+            foreach (var k in cfg.HomeRoom.Where(kv => kv.Value == del.Id).Select(kv => kv.Key).ToList()) cfg.HomeRoom.Remove(k);
+            if (cfg.DefaultRoomId == del.Id) cfg.DefaultRoomId = "";
+            plugin.Save();
+            sync.Refresh();
+        }
+        if (PrimaryBtn(FontAwesomeIcon.Plus, "Add room", "addroom"))
+        {
+            cfg.Rooms.Add(new RoomInfo { Name = "Room " + (cfg.Rooms.Count + 1) });
+            plugin.Save();
+        }
+
+        Section("Apartments");
+        var names = cfg.Rooms.Select(r => string.IsNullOrWhiteSpace(r.Name) ? "(unnamed)" : r.Name).ToArray();
+
+        var home = LightStore.CurrentHome();
+        if (home.Length == 0)
+        {
+            ImGui.TextColored(Muted, "Go inside an apartment to choose the room it uses.");
         }
         else
         {
-            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Times, "Disconnect")) { cfg.SyncEnabled = false; plugin.Save(); sync.Stop(); }
+            var items = new[] { "Use the default", "Local only" }.Concat(names).ToArray();
+            var idx = 0;
+            if (cfg.HomeRoom.TryGetValue(home, out var cur))
+                idx = cur.Length == 0 ? 1 : Math.Max(1, cfg.Rooms.FindIndex(r => r.Id == cur) + 2);
+            if (ComboRow("This apartment", ref idx, items))
+            {
+                if (idx == 0) cfg.HomeRoom.Remove(home);
+                else cfg.HomeRoom[home] = idx == 1 ? "" : cfg.Rooms[idx - 2].Id;
+                plugin.Save();
+                sync.Reconnect();
+            }
+            Tip("The room that sees and receives the lights of the apartment you are in.");
         }
-        ImGui.SameLine();
-        ImGui.TextColored(sync.Running ? Good : Muted, sync.Status + (sync.Running ? $"  -  {sync.Peers} player(s) in the room" : ""));
+
+        var ditems = new[] { "Local only" }.Concat(names).ToArray();
+        var didx = Math.Max(0, cfg.Rooms.FindIndex(r => r.Id == cfg.DefaultRoomId) + 1);
+        if (ComboRow("Default room", ref didx, ditems))
+        {
+            cfg.DefaultRoomId = didx == 0 ? "" : cfg.Rooms[didx - 1].Id;
+            plugin.Save();
+            sync.Reconnect();
+        }
+        Tip("Used by every apartment you did not set above.");
 
         Section("Privacy");
-        ImGui.TextColored(Muted, "The server only receives the hash of the code and the settings (no player names).");
+        ImGui.TextColored(Muted, "The server only receives the hash of each code and the settings (no player names).");
     }
 
     private static LampSetting Clone(LampSetting s) => new()

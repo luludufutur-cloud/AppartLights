@@ -45,7 +45,14 @@ public sealed class Plugin : IDalamudPlugin
         catch (Exception e) { Log.Error(e, "Pictomancy.Initialize"); }
         Store = new LightStore(this);
         Gizmo = new GizmoOverlay(this);
-        if (Config.SyncEnabled) Sync.Start();
+        if (Config.Rooms.Count == 0 && Config.SyncRoom.Trim().Length > 0)
+        {
+            var old = new RoomInfo { Name = "Default", Code = Config.SyncRoom.Trim(), Enabled = Config.SyncEnabled };
+            Config.Rooms.Add(old);
+            Config.DefaultRoomId = old.Id;
+            Save();
+        }
+        Sync.Refresh();
         mainWindow = new MainWindow(this);
         windowSystem.AddWindow(mainWindow);
 

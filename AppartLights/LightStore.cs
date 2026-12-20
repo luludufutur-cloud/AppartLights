@@ -135,7 +135,16 @@ public sealed unsafe class LightStore
     }
     public string NameOf(nint addr) => Names.TryGetValue(addr, out var n) ? n : "Light";
 
-    private static string CurrentHome()
+    // Apartment a light belongs to (null if unknown).
+    public string? HomeOfLight(string id)
+    {
+        if (remote.TryGetValue(id, out var r)) return r.home;
+        foreach (var kv in plugin.Config.HomeLights)
+            if (kv.Value.Any(s => s.Id == id)) return kv.Key;
+        return null;
+    }
+
+    public static string CurrentHome()
     {
         var hm = HousingManager.Instance();
         if (hm == null || hm->IndoorTerritory == null) return "";

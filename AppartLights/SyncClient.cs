@@ -17,51 +17,107 @@ namespace AppartLights;
 // Les messages recus sont appliques sur le thread du jeu (Pump), jamais depuis le thread reseau.
 public sealed class SyncClient : IDisposable
 {
+    // One connection per enabled room.
+    private sealed class Conn
+    {
+        public string RoomId = "";
+        public string CodeHash = "";
+        public CancellationTokenSource Cts = new();
+        public ClientWebSocket? Ws;
+        public readonly SemaphoreSlim SendLock = new(1, 1);
+        public volatile string Status = "Connecting...";
+        public volatile int Peers;
+    }
+
     private readonly Plugin plugin;
     private readonly ConcurrentQueue<Action> inbox = new();
     private readonly Dictionary<string, bool> pending = new(); // cle -> true = set, false = reset
     private readonly object pendingLock = new();
-    private readonly SemaphoreSlim sendLock = new(1, 1);
-    private CancellationTokenSource? cts;
-    private ClientWebSocket? ws;
+    private readonly Dictionary<string, Conn> conns = new(); // room id -> connection (game thread only)
     private long lastFlush;
 
-    public volatile string Status = "Disconnected";
-    public volatile int Peers;
-
-    public bool Running => cts != null;
+    public bool Running => conns.Count > 0;
+    public int Peers => conns.Values.Select(c => c.Peers).DefaultIfEmpty(0).Max();
+    public string Status
+    {
+        get
+        {
+            if (conns.Count == 0) return "Disconnected";
+            var ok = conns.Values.Count(c => c.Status == "Connected");
+            return $"{ok}/{conns.Count} room(s) connected";
+        }
+    }
+    public bool IsConnected(string roomId) => conns.TryGetValue(roomId, out var c) && c.Status == "Connected";
+    public int PeersOf(string roomId) => conns.TryGetValue(roomId, out var c) ? c.Peers : 0;
+    public string StatusOf(string roomId) => conns.TryGetValue(roomId, out var c) ? c.Status : "Code too short (6 characters minimum)";
 
     public SyncClient(Plugin plugin) => this.plugin = plugin;
 
     // Serveur relais en dur : les joueurs n'ont qu'a saisir le code de salle.
     public const string RelayUrl = "wss://appartlights-relay.onrender.com";
 
-    public void Start()
+    // Opens the connections of the enabled rooms and closes the others.
+    public void Refresh()
+    {
+        if (!ValidUrl(RelayUrl, out _)) return;
+        var wanted = plugin.Config.Rooms
+            .Where(r => r.Enabled && r.Code.Trim().Length >= 6)
+            .GroupBy(r => r.Id).ToDictionary(g => g.Key, g => g.First());
+        foreach (var id in conns.Keys.ToList())
+        {
+            if (wanted.TryGetValue(id, out var r) && conns[id].CodeHash == Hash(r.Code)) continue;
+            StopConn(conns[id]);
+            conns.Remove(id);
+        }
+        foreach (var r in wanted.Values)
+        {
+            if (conns.ContainsKey(r.Id)) continue;
+            var c = new Conn { RoomId = r.Id, CodeHash = Hash(r.Code) };
+            conns[r.Id] = c;
+            var token = c.Cts.Token;
+            _ = Task.Run(() => RunAsync(c, token));
+        }
+    }
+
+    // Reconnects everything (the relay then sends the state of each room again).
+    public void Reconnect()
     {
         Stop();
-        var cfg = plugin.Config;
-        if (!ValidUrl(RelayUrl, out var err)) { Status = err; return; }
-        if (cfg.SyncRoom.Trim().Length < 6) { Status = "Room code too short (6 characters minimum)"; return; }
+        Refresh();
+    }
 
-        cts = new CancellationTokenSource();
-        var token = cts.Token;
-        var url = RelayUrl;
-        var roomHash = Hash(cfg.SyncRoom);
-        Status = "Connecting...";
-        _ = Task.Run(() => RunAsync(url, roomHash, token));
+    private static void StopConn(Conn c)
+    {
+        try { c.Cts.Cancel(); } catch { /* deja annule */ }
+        try { c.Ws?.Abort(); } catch { /* deja ferme */ }
+        c.Peers = 0;
     }
 
     public void Stop()
     {
-        var c = cts;
-        cts = null;
-        try { c?.Cancel(); } catch { /* deja annule */ }
-        try { ws?.Abort(); } catch { /* deja ferme */ }
-        Peers = 0;
-        Status = "Disconnected";
+        foreach (var c in conns.Values) StopConn(c);
+        conns.Clear();
     }
 
     public void Dispose() => Stop();
+
+    // ---------- which room an apartment uses ----------
+
+    public RoomInfo? RoomForHome(string home)
+    {
+        var cfg = plugin.Config;
+        var id = home.Length > 0 && cfg.HomeRoom.TryGetValue(home, out var h) ? h : cfg.DefaultRoomId;
+        return id.Length == 0 ? null : cfg.Rooms.FirstOrDefault(r => r.Id == id);
+    }
+
+    private string? RoomIdFor(string home) => RoomForHome(home)?.Id;
+
+    // Connection we may send to for this apartment (null = local only, read only or not connected).
+    private Conn? WritableConn(string home)
+    {
+        var r = RoomForHome(home);
+        return r != null && !r.ReadOnly && conns.TryGetValue(r.Id, out var c) ? c : null;
+    }
 
     private static bool ValidUrl(string url, out string err)
     {
@@ -105,12 +161,14 @@ public sealed class SyncClient : IDisposable
             batch = pending.ToList();
             pending.Clear();
         }
+        var conn = WritableConn(LightStore.CurrentHome()); // furniture settings go to the room of the apartment we are in
+        if (conn == null) return;
         foreach (var (key, isSet) in batch)
         {
             if (isSet && plugin.Config.Lamps.TryGetValue(key, out var s))
-                _ = SendAsync(JsonSerializer.Serialize(new { t = "set", key, s = Dto(s) }));
+                _ = SendAsync(conn, JsonSerializer.Serialize(new { t = "set", key, s = Dto(s) }));
             else if (!isSet)
-                _ = SendAsync(JsonSerializer.Serialize(new { t = "reset", key }));
+                _ = SendAsync(conn, JsonSerializer.Serialize(new { t = "reset", key }));
         }
     }
 
@@ -118,7 +176,8 @@ public sealed class SyncClient : IDisposable
 
     public void SendLight(string home, SavedLight l)
     {
-        if (!Running) return;
+        var conn = WritableConn(home);
+        if (conn == null) return;
         var dto = new
         {
             home, name = l.Name, on = l.On, shape = l.Shape,
@@ -126,13 +185,15 @@ public sealed class SyncClient : IDisposable
             len = l.Length, r = l.R, g = l.G, b = l.B, i = l.Intensity, range = l.Range,
             ft = l.FalloffType, fo = l.Falloff, rb = l.RainbowOn, rp = l.RainbowPeriod, rw = l.RainbowWave,
         };
-        _ = SendAsync(JsonSerializer.Serialize(new { t = "lset", id = l.Id, l = dto }));
+        _ = SendAsync(conn, JsonSerializer.Serialize(new { t = "lset", id = l.Id, l = dto }));
     }
 
     public void SendLightDel(string id)
     {
-        if (!Running) return;
-        _ = SendAsync(JsonSerializer.Serialize(new { t = "ldel", id }));
+        // We do not know which room had it: every room we may write to hears it (deleting an unknown id does nothing).
+        var json = JsonSerializer.Serialize(new { t = "ldel", id });
+        foreach (var r in plugin.Config.Rooms)
+            if (!r.ReadOnly && conns.TryGetValue(r.Id, out var c)) _ = SendAsync(c, json);
     }
 
     private static SavedLight ParseLight(JsonElement e, out string home)
@@ -160,23 +221,23 @@ public sealed class SyncClient : IDisposable
     private static object Dto(LampSetting s) =>
         new { on = s.On, mult = s.Intensity, useColor = s.UseColor, r = s.R, g = s.G, b = s.B, hide = s.HideModel, rainbow = s.Rainbow, rperiod = s.RainbowPeriod, rwave = s.RainbowWave };
 
-    private async Task SendAsync(string json)
+    private async Task SendAsync(Conn c, string json)
     {
-        var sock = ws;
+        var sock = c.Ws;
         if (sock == null || sock.State != WebSocketState.Open) return;
-        await sendLock.WaitAsync();
+        await c.SendLock.WaitAsync();
         try
         {
             var bytes = Encoding.UTF8.GetBytes(json);
             await sock.SendAsync(bytes, WebSocketMessageType.Text, true, CancellationToken.None);
         }
         catch (Exception e) { Plugin.Log.Warning(e, "Sync: send"); }
-        finally { sendLock.Release(); }
+        finally { c.SendLock.Release(); }
     }
 
     // ---------- reseau (thread de fond) ----------
 
-    private async Task RunAsync(string url, string roomHash, CancellationToken ct)
+    private async Task RunAsync(Conn c, CancellationToken ct)
     {
         var delay = 2000;
         while (!ct.IsCancellationRequested)
@@ -187,38 +248,37 @@ public sealed class SyncClient : IDisposable
                 using var sock = new ClientWebSocket();
                 mine = sock;
                 sock.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
-                ws = sock;
-                await sock.ConnectAsync(new Uri(url), ct);
-                await SendAsync(JsonSerializer.Serialize(new { t = "join", room = roomHash }));
-                SetStatus(ct, "Connected");
+                c.Ws = sock;
+                await sock.ConnectAsync(new Uri(RelayUrl), ct);
+                await SendAsync(c, JsonSerializer.Serialize(new { t = "join", room = c.CodeHash }));
+                SetStatus(c, ct, "Connected");
                 delay = 2000;
-                await ReceiveLoop(sock, ct);
+                await ReceiveLoop(c, sock, ct);
             }
             catch (OperationCanceledException) { break; }
             catch (Exception e)
             {
                 Plugin.Log.Warning(e, "Sync: connection");
-                SetStatus(ct, "Error: " + e.Message);
+                SetStatus(c, ct, "Error: " + e.Message);
             }
             finally
             {
-                // Un ancien essai ne doit pas effacer la connexion d'un nouveau demarrage.
-                if (ReferenceEquals(ws, mine)) { ws = null; Peers = 0; }
+                if (ReferenceEquals(c.Ws, mine)) { c.Ws = null; c.Peers = 0; }
             }
 
             if (ct.IsCancellationRequested) break;
-            SetStatus(ct, $"Reconnecting in {delay / 1000} s...");
+            SetStatus(c, ct, $"Reconnecting in {delay / 1000} s...");
             try { await Task.Delay(delay, ct); } catch (OperationCanceledException) { break; }
             delay = Math.Min(delay * 2, 30000);
         }
     }
 
-    private void SetStatus(CancellationToken ct, string s)
+    private static void SetStatus(Conn c, CancellationToken ct, string s)
     {
-        if (!ct.IsCancellationRequested) Status = s;
+        if (!ct.IsCancellationRequested) c.Status = s;
     }
 
-    private async Task ReceiveLoop(ClientWebSocket sock, CancellationToken ct)
+    private async Task ReceiveLoop(Conn c, ClientWebSocket sock, CancellationToken ct)
     {
         var buf = new byte[16 * 1024];
         using var ms = new MemoryStream();
@@ -234,7 +294,7 @@ public sealed class SyncClient : IDisposable
                 if (ms.Length > 256 * 1024) throw new InvalidDataException("message too big");
             } while (!r.EndOfMessage);
 
-            try { Handle(Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length)); }
+            try { Handle(c, Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length)); }
             catch (Exception e) { Plugin.Log.Warning(e, "Sync: unreadable message"); }
         }
     }
@@ -253,14 +313,15 @@ public sealed class SyncClient : IDisposable
         RainbowWave = e.TryGetProperty("rwave", out var rw) ? (float)rw.GetDouble() : 0f,
     };
 
-    private void Handle(string text)
+    private void Handle(Conn c, string text)
     {
+        var roomId = c.RoomId;
         using var doc = JsonDocument.Parse(text);
         var root = doc.RootElement;
         switch (root.GetProperty("t").GetString())
         {
             case "peers":
-                Peers = root.GetProperty("n").GetInt32();
+                c.Peers = root.GetProperty("n").GetInt32();
                 break;
 
             case "state":
@@ -276,10 +337,12 @@ public sealed class SyncClient : IDisposable
                             var sl = ParseLight(p.Value, out var lh);
                             lights.Add((p.Name, lh, sl));
                         }
-                inbox.Enqueue(() => ApplyState(list));
+                inbox.Enqueue(() => ApplyState(roomId, list));
                 inbox.Enqueue(() =>
                 {
-                    foreach (var (id, lh, sl) in lights) plugin.Store.ApplyRemote(id, lh, sl);
+                    // Only the lights of apartments that use this room are accepted from it.
+                    foreach (var (id, lh, sl) in lights)
+                        if (RoomIdFor(lh) == roomId) plugin.Store.ApplyRemote(id, lh, sl);
                     plugin.Store.ResetSent(); // our own lights go to the room again
                 });
                 break;
@@ -305,7 +368,7 @@ public sealed class SyncClient : IDisposable
                 var id = root.GetProperty("id").GetString();
                 if (!ValidId(id)) break;
                 var sl = ParseLight(root.GetProperty("l"), out var lh);
-                inbox.Enqueue(() => plugin.Store.ApplyRemote(id!, lh, sl));
+                inbox.Enqueue(() => { if (RoomIdFor(lh) == roomId) plugin.Store.ApplyRemote(id!, lh, sl); });
                 break;
             }
 
@@ -313,7 +376,11 @@ public sealed class SyncClient : IDisposable
             {
                 var id = root.GetProperty("id").GetString();
                 if (!ValidId(id)) break;
-                inbox.Enqueue(() => plugin.Store.RemoveRemote(id!));
+                inbox.Enqueue(() =>
+                {
+                    var h = plugin.Store.HomeOfLight(id!);
+                    if (h != null && RoomIdFor(h) == roomId) plugin.Store.RemoveRemote(id!);
+                });
                 break;
             }
         }
@@ -337,11 +404,13 @@ public sealed class SyncClient : IDisposable
         plugin.Save();
     }
 
-    private void ApplyState(List<(string key, LampSetting s)> list)
+    private void ApplyState(string roomId, List<(string key, LampSetting s)> list)
     {
         if (list.Count == 0)
         {
-            // Salle vide : on y depose nos reglages actuels pour les joueurs qui arriveront.
+            // Salle vide : on y depose nos reglages actuels pour les joueurs qui arriveront
+            // (seulement si c'est la room de l'appartement ou l'on est).
+            if (RoomIdFor(LightStore.CurrentHome()) != roomId) return;
             foreach (var key in plugin.Config.Lamps.Keys.ToList()) QueueSet(key);
             return;
         }

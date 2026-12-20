@@ -58,6 +58,17 @@ public class SavedLight
     public float RainbowWave { get; set; }
 }
 
+// A sync room: a code shared with friends (one connection per enabled room).
+[Serializable]
+public class RoomInfo
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Name { get; set; } = "Room";
+    public string Code { get; set; } = "";
+    public bool Enabled { get; set; } = true;
+    public bool ReadOnly { get; set; } // we receive, we send nothing
+}
+
 [Serializable]
 public class Configuration : IPluginConfiguration
 {
@@ -74,5 +85,9 @@ public class Configuration : IPluginConfiguration
     // Synchronisation avec d'autres joueurs (relais, voir dossier "server").
     public bool SyncEnabled { get; set; }
     public string SyncUrl { get; set; } = "";
-    public string SyncRoom { get; set; } = "";
+    public string SyncRoom { get; set; } = ""; // old single room code (migrated into Rooms)
+    public List<RoomInfo> Rooms { get; set; } = new();
+    // Apartment key -> room id ("" = local only). Apartments without an entry use DefaultRoomId.
+    public Dictionary<string, string> HomeRoom { get; set; } = new();
+    public string DefaultRoomId { get; set; } = "";
 }
