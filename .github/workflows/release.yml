@@ -22,6 +22,12 @@ jobs:
           $j = (Get-Content AppartLights/AppartLights.json -Raw | ConvertFrom-Json).AssemblyVersion
           if ($j -ne "$v.0") { throw "AssemblyVersion ($j) does not match Version ($v)" }
           "v=$v" >> $env:GITHUB_OUTPUT
+      - name: Get Dalamud
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://goatcorp.github.io/dalamud-distrib/latest.zip -OutFile latest-dalamud.zip
+          Expand-Archive latest-dalamud.zip -DestinationPath "$env:RUNNER_TEMP/dalamud"
+          "DALAMUD_HOME=$env:RUNNER_TEMP/dalamud" >> $env:GITHUB_ENV
       - name: Build
         run: dotnet build AppartLights/AppartLights.csproj -c Release -p:RestoreLockedMode=false
       - name: Zip
