@@ -19,7 +19,6 @@ public sealed class MainWindow : Window
     private string pinnedKey = "";
     private float partsHeight = 220f;
     private float diagHeight = 150f;
-    private float mainHeight = 320f;
     private string diagSearch = "";
 
     // Barre a tirer vers le bas / le haut pour changer la hauteur d'une liste.
@@ -409,7 +408,6 @@ public sealed class MainWindow : Window
             ImGui.SameLine();
             if (ImGui.Button("Keep it")) confirmDelete = false;
         }
-        if (store.Status.Length > 0) { ImGui.SameLine(); ImGui.TextColored(Muted, store.Status); }
     }
 
     private void DrawDiagnostic()
@@ -794,7 +792,9 @@ public sealed class MainWindow : Window
             .ToList();
 
         var hovered = new List<Lamp>();
-        using (var child = ImRaii.Child("##liste", new Vector2(0, mainHeight), true))
+        // The list fills the rest of the window, so it follows the size of the window.
+        var listHeight = Math.Max(150f, ImGui.GetContentRegionAvail().Y - 4f);
+        using (var child = ImRaii.Child("##liste", new Vector2(0, listHeight), true))
         {
             if (child.Success)
             {
@@ -922,7 +922,6 @@ public sealed class MainWindow : Window
                 }
             }
         }
-        Splitter("main", ref mainHeight);
 
         // On-screen markers: hovered lamps, otherwise the pinned lamp.
         if (hovered.Count > 0)

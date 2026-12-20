@@ -36,7 +36,6 @@ public sealed unsafe class LightStore
     private string restoredHome = "";
     private uint restoredTerritory;
     private string lastJson = "";
-    private int counter;
 
     public LightStore(Plugin plugin) => this.plugin = plugin;
 
@@ -126,7 +125,14 @@ public sealed unsafe class LightStore
         }
     }
 
-    public string NewName() => "Light " + (++counter);
+    // First "Light N" not already used by one of the current lights.
+    public string NewName()
+    {
+        var used = new HashSet<string>(Names.Values);
+        var i = 1;
+        while (used.Contains("Light " + i)) i++;
+        return "Light " + i;
+    }
     public string NameOf(nint addr) => Names.TryGetValue(addr, out var n) ? n : "Light";
 
     private static string CurrentHome()
@@ -200,7 +206,28 @@ public sealed unsafe class LightStore
         var n = 0;
         foreach (var (id, s) in all)
             if (ApplyLive(id, s)) n++;
+        MakeNamesUnique();
         Status = n + " light(s) restored.";
+    }
+
+    // Lights saved with the same name (e.g. two "Light 1") get distinct names.
+    private void MakeNamesUnique()
+    {
+        var seen = new HashSet<string>();
+        foreach (var addr in plugin.Custom.Created.ToArray())
+        {
+            var nm = NameOf(addr);
+            if (seen.Add(nm)) continue;
+            string nn;
+            if (nm.StartsWith("Light ") && int.TryParse(nm.AsSpan(6), out _)) nn = NewName();
+            else
+            {
+                var k = 2;
+                do { nn = $"{nm} {k++}"; } while (seen.Contains(nn) || Names.ContainsValue(nn));
+            }
+            Names[addr] = nn;
+            seen.Add(nn);
+        }
     }
 
     // Creates or updates the live light for a shared id. Returns false if the game refused.
