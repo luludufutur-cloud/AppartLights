@@ -42,3 +42,22 @@ jobs:
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) { gh release upload $tag AppartLights.zip --clobber }
           else { gh release create $tag AppartLights.zip --target ${{ github.sha }} --title $tag --notes "Automatic build" }
+      - name: Update pluginmaster (XivSpotify repo)
+        shell: pwsh
+        env:
+          PAT: ${{ secrets.XIVSPOTIFY_PAT }}
+        run: |
+          if (-not $env:PAT) { Write-Host "No XIVSPOTIFY_PAT secret: pluginmaster not updated."; exit 0 }
+          $v = "${{ steps.ver.outputs.v }}.0"
+          git clone --depth 1 "https://x-access-token:$($env:PAT)@github.com/luludufutur-cloud/XivSpotify.git" xs
+          Push-Location xs
+          $s = Get-Content pluginmaster.json -Raw
+          $n = [regex]::Replace($s, '(?s)("InternalName":\s*"AppartLights".*?"AssemblyVersion":\s*")[^"]*(")', "`${1}$v`$2", 1)
+          if ($n -eq $s) { Write-Host "pluginmaster already at $v"; exit 0 }
+          Set-Content pluginmaster.json $n -NoNewline
+          $null = $n | ConvertFrom-Json
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git commit -am "AppartLights $v"
+          git push
+          Pop-Location
