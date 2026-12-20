@@ -13,9 +13,48 @@ public class LampSetting
     public bool UseColor { get; set; }
     // Quand la lampe est eteinte, cache aussi son modele 3D (utile pour les spots).
     public bool HideModel { get; set; }
+    // Effet arc-en-ciel (local pour l'instant, pas encore synchronise). Duree d'un tour en secondes ; vague = decalage selon la position.
+    public bool Rainbow { get; set; }
+    public float RainbowPeriod { get; set; } = 10f;
+    public float RainbowWave { get; set; }
     public float R { get; set; } = 1f;
     public float G { get; set; } = 1f;
     public float B { get; set; } = 1f;
+}
+
+// Une ambiance : l'etat de toutes les lampes a un moment donne.
+[Serializable]
+public class Preset
+{
+    public string Name { get; set; } = "";
+    public Dictionary<string, LampSetting> Lamps { get; set; } = new();
+}
+
+// A custom light saved for one apartment (position, rotation and look), recreated when you come back.
+[Serializable]
+public class SavedLight
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "Light";
+    public uint Shape { get; set; } = 2;
+    public float X { get; set; }
+    public float Y { get; set; }
+    public float Z { get; set; }
+    public float QX { get; set; }
+    public float QY { get; set; }
+    public float QZ { get; set; }
+    public float QW { get; set; } = 1f;
+    public float Length { get; set; } = 1f;
+    public float R { get; set; } = 1f;
+    public float G { get; set; } = 1f;
+    public float B { get; set; } = 1f;
+    public float Intensity { get; set; } = 1f;
+    public float Range { get; set; } = 8f;
+    public uint FalloffType { get; set; } = 1;
+    public float Falloff { get; set; } = 1.1f;
+    public bool RainbowOn { get; set; }
+    public float RainbowPeriod { get; set; } = 10f;
+    public float RainbowWave { get; set; }
 }
 
 [Serializable]
@@ -26,6 +65,10 @@ public class Configuration : IPluginConfiguration
     public Dictionary<string, LampSetting> Lamps { get; set; } = new();
     // Meubles ajoutes a la main comme "lampes" (ex : spots sans vraie lumiere reglable).
     public HashSet<string> ExtraLamps { get; set; } = new();
+    // Custom lights saved per apartment (key = territory:ward:division:plot:room).
+    public Dictionary<string, List<SavedLight>> HomeLights { get; set; } = new();
+    // Ambiances enregistrees (personnelles a chaque joueur).
+    public List<Preset> Presets { get; set; } = new();
 
     // Synchronisation avec d'autres joueurs (relais, voir dossier "server").
     public bool SyncEnabled { get; set; }

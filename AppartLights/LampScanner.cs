@@ -25,7 +25,7 @@ public sealed class RoomPart
 public sealed class Lamp
 {
     public string Key = "";
-    public string Name = "Lampe";
+    public string Name = "Lamp";
     public string NameDebug = "";
     public Vector3 Position;
     public float Distance;
@@ -76,6 +76,50 @@ public sealed unsafe class LampScanner
         hiddenObjs.Clear();
         objsHiddenByUs.Clear();
         lampBgHidden.Clear();
+        movedLights.Clear();
+        RoomLightParent = 0;
+        RoomLightGfx = 0;
+    }
+
+    // EXPERIMENTAL : lumieres deplacees a la main (pointeur de lumiere -> (position voulue, position d'origine)).
+    private readonly Dictionary<nint, (Vector3 pos, Vector3 orig)> movedLights = new();
+
+    public bool IsMoved(Lamp l) => l.Lights.Any(movedLights.ContainsKey);
+
+    // Deplace la lumiere (pas le modele) a une position du monde. Faux si le jeu ne donne pas de transform.
+    public bool MoveLight(Lamp l, Vector3 pos)
+    {
+        var ok = false;
+        foreach (var lp in l.Lights)
+        {
+            var rl = (RenderLight*)lp;
+            if (rl->Transform == null) continue;
+            var orig = movedLights.TryGetValue(lp, out var m) ? m.orig : (Vector3)rl->Transform->Position;
+            movedLights[lp] = (pos, orig);
+            rl->Transform->Position = pos;
+            ok = true;
+        }
+        return ok;
+    }
+
+    public void UnmoveLight(Lamp l)
+    {
+        foreach (var lp in l.Lights)
+        {
+            if (!movedLights.Remove(lp, out var m)) continue;
+            var rl = (RenderLight*)lp;
+            if (rl->Transform != null) rl->Transform->Position = m.orig;
+        }
+    }
+
+    // Retire les lumieres deplacees qui n'existent plus (pointeurs devenus invalides).
+    private void PruneMoved()
+    {
+        if (movedLights.Count == 0) return;
+        var alive = new HashSet<nint>();
+        foreach (var l in Lamps) foreach (var lp in l.Lights) alive.Add(lp);
+        foreach (var k in movedLights.Keys.ToList())
+            if (!alive.Contains(k)) movedLights.Remove(k);
     }
 
     public Vector3 OriginalColor(Lamp l)
@@ -134,6 +178,9 @@ public sealed unsafe class LampScanner
     }
 
     // Lumieres du decor de la piece (layout actif), hors meubles.
+    public nint RoomLightParent;
+    public nint RoomLightGfx;
+
     private void AddRoomLights()
     {
         var world = LayoutWorld.Instance();
@@ -149,11 +196,13 @@ public sealed unsafe class LampScanner
             var gfx = inst->GraphicsObject;
             if (gfx == null || gfx->RenderLight == null) continue;
             var rl = gfx->RenderLight;
+            if (RoomLightParent == 0 && gfx->ParentObject != null) RoomLightParent = (nint)gfx->ParentObject;
+            if (RoomLightGfx == 0) RoomLightGfx = (nint)gfx;
 
             var lamp = new Lamp
             {
                 IsRoom = true,
-                Name = $"Eclairage de la piece #{++n}",
+                Name = $"Room lighting #{++n}",
                 Key = FormattableString.Invariant($"room@{((ILayoutInstance*)inst)->Id.InstanceKey}"),
                 Position = rl->Transform != null ? rl->Transform->Position : Vector3.Zero,
                 Distance = 9999f
@@ -220,18 +269,19 @@ public sealed unsafe class LampScanner
                 {
                     if (!sheet.TryGetRow(c, out var row)) continue;
                     var n = row.Item.Value.Name.ToString();
-                    dbg += $" ligne=0x{c:X} item={row.Item.RowId} nom='{n}'";
+                    dbg += $" row=0x{c:X} item={row.Item.RowId} name='{n}'";
                     if (!string.IsNullOrEmpty(n)) { nameCache[rowId] = n; return n; }
                 }
-                dbg += $" aucune ligne (feuille: {sheet.Count} lignes, 1re=0x{sheet.FirstOrDefault().RowId:X})";
+                dbg += $" no row (sheet: {sheet.Count} rows, first=0x{sheet.FirstOrDefault().RowId:X})";
             }
         }
         catch (Exception e) { Plugin.Log.Warning(e, "GetName"); }
-        return "Lampe";
+        return "Lamp";
     }
 
     public void ApplyAll()
     {
+        PruneMoved();
         foreach (var l in Lamps) Apply(l);
         ApplyParts();
         ApplyObjects();
@@ -324,7 +374,7 @@ public sealed unsafe class LampScanner
             if (!originals.TryGetValue(lp, out var o)) continue;
             var rl = (RenderLight*)lp;
             rl->Intensity = s.On ? o.intensity * s.Intensity : 0f;
-            rl->Color = s.UseColor ? new Vector3(s.R, s.G, s.B) : o.color;
+            rl->Color = s.Rainbow && s.On ? RainbowColor(s, l) : s.UseColor ? new Vector3(s.R, s.G, s.B) : o.color;
         }
 
         foreach (var vp in l.Vfx)
@@ -341,6 +391,56 @@ public sealed unsafe class LampScanner
             var d = (SceneDrawObject*)bp;
             if (hideBg) { d->IsVisible = false; lampBgHidden.Add(bp); }
             else if (lampBgHidden.Remove(bp)) d->IsVisible = true;
+        }
+    }
+
+    // Couleur arc-en-ciel a l'instant present : depend de l'heure (donc pareille chez tous les joueurs) et de la position (vague).
+    private static Vector3 RainbowColor(LampSetting s, Lamp l)
+    {
+        var period = Math.Clamp(s.RainbowPeriod, 1f, 600f);
+        var t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
+        var h = t / period + s.RainbowWave * (l.Position.X + l.Position.Z) / 10.0;
+        h -= Math.Floor(h);
+        return HsvToRgb((float)h);
+    }
+
+    internal static Vector3 HsvToRgb(float h)
+    {
+        var x = h * 6f;
+        var i = (int)MathF.Floor(x) % 6;
+        var f = x - MathF.Floor(x);
+        return i switch
+        {
+            0 => new Vector3(1f, f, 0f),
+            1 => new Vector3(1f - f, 1f, 0f),
+            2 => new Vector3(0f, 1f, f),
+            3 => new Vector3(0f, 1f - f, 1f),
+            4 => new Vector3(f, 0f, 1f),
+            _ => new Vector3(1f, 0f, 1f - f),
+        };
+    }
+
+    // Appele a chaque image : fait defiler la couleur des lampes en mode arc-en-ciel.
+    public void ApplyEffects()
+    {
+        if (Lamps.Count == 0) return;
+        if (movedLights.Count > 0)
+            foreach (var l in Lamps)
+                foreach (var lp in l.Lights)
+                    if (movedLights.TryGetValue(lp, out var m))
+                    {
+                        var rl = (RenderLight*)lp;
+                        if (rl->Transform != null) rl->Transform->Position = m.pos;
+                    }
+        foreach (var l in Lamps)
+        {
+            if (!plugin.Config.Lamps.TryGetValue(l.Key, out var s) || !s.Rainbow || !s.On) continue;
+            var c = RainbowColor(s, l);
+            foreach (var lp in l.Lights)
+            {
+                if (!originals.ContainsKey(lp)) continue;
+                ((RenderLight*)lp)->Color = c;
+            }
         }
     }
 
@@ -365,7 +465,7 @@ public sealed unsafe class LampScanner
         forceCollect = hiddenObjs.Count > 0 || objsHiddenByUs.Count > 0;
         hiddenObjs.Clear();
         Refresh();
-        foreach (var l in Lamps) Restore(l);
+        foreach (var l in Lamps) { UnmoveLight(l); Restore(l); }
         hiddenParts.Clear();
         ApplyParts();
         ApplyObjects();

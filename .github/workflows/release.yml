@@ -1,0 +1,32 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Set version from tag
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart('v')
+          $csproj = "AppartLights/AppartLights.csproj"
+          $json = "AppartLights/AppartLights.json"
+          (Get-Content $csproj -Raw) -replace '<Version>[^<]*</Version>', "<Version>$v</Version>" | Set-Content $csproj -NoNewline
+          (Get-Content $json -Raw) -replace '"AssemblyVersion":\s*"[^"]*"', "`"AssemblyVersion`": `"$v.0`"" | Set-Content $json -NoNewline
+      - name: Build
+        run: dotnet build AppartLights/AppartLights.csproj -c Release -p:RestoreLockedMode=false
+      - name: Zip
+        shell: pwsh
+        run: Copy-Item AppartLights/bin/Release/AppartLights/latest.zip AppartLights.zip
+      - name: Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" AppartLights.zip --title "${{ github.ref_name }}" --notes "Automatic build"

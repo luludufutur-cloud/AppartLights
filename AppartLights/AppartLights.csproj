@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
+    <NoWarn>$(NoWarn);NU1902;NU1903</NoWarn>
     <AssemblyName>AppartLights</AssemblyName>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <Description>Controle les lumieres des meubles d'un appartement FFXIV, avec synchronisation optionnelle.</Description>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Pictomancy" Version="1.0.10" />
     <None Include="AppartLights.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -4,6 +4,7 @@ using Dalamud.Interface.Windowing;
 using Dalamud.IoC;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
+using Pictomancy;
 
 namespace AppartLights;
 
@@ -17,38 +18,57 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] internal static IFramework Framework { get; private set; } = null!;
     [PluginService] internal static IClientState ClientState { get; private set; } = null!;
     [PluginService] internal static IPluginLog Log { get; private set; } = null!;
+    [PluginService] internal static IGameInteropProvider Interop { get; private set; } = null!;
 
     private const string CommandName = "/lampes";
+    private const string CommandAlias = "/lights";
 
     public Configuration Config { get; }
     public LampScanner Scanner { get; }
     public SyncClient Sync { get; }
+    public CustomLights Custom { get; }
+    public GizmoOverlay Gizmo { get; }
+    public LightStore Store { get; }
 
     private readonly WindowSystem windowSystem = new("AppartLights");
     private readonly MainWindow mainWindow;
     private long lastTick;
+    private PctContext? pct;
 
     public Plugin()
     {
         Config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         Scanner = new LampScanner(this);
         Sync = new SyncClient(this);
+        Custom = new CustomLights(Interop);
+        try { pct = PctService.Initialize(PluginInterface); }
+        catch (Exception e) { Log.Error(e, "Pictomancy.Initialize"); }
+        Store = new LightStore(this);
+        Gizmo = new GizmoOverlay(this);
         if (Config.SyncEnabled) Sync.Start();
         mainWindow = new MainWindow(this);
         windowSystem.AddWindow(mainWindow);
 
-        CommandManager.AddHandler(CommandName, new CommandInfo((_, _) => mainWindow.Toggle())
-        {
-            HelpMessage = "Ouvre la fenetre des lampes de l'appartement."
-        });
+        foreach (var cmd in new[] { CommandName, CommandAlias })
+            CommandManager.AddHandler(cmd, new CommandInfo((_, _) => mainWindow.Toggle())
+            {
+                HelpMessage = "Opens the apartment lights window."
+            });
 
         PluginInterface.UiBuilder.Draw += windowSystem.Draw;
+        PluginInterface.UiBuilder.Draw += Gizmo.Draw;
         PluginInterface.UiBuilder.OpenMainUi += mainWindow.Toggle;
+        PluginInterface.UiBuilder.OpenConfigUi += mainWindow.Toggle;
         Framework.Update += OnUpdate;
         ClientState.TerritoryChanged += OnTerritoryChanged;
     }
 
-    private void OnTerritoryChanged(uint territory) => Scanner.Forget();
+    private void OnTerritoryChanged(uint territory)
+    {
+        Scanner.Forget();
+        Store.Left();
+        try { Custom.DestroyAll(); } catch (Exception e) { Log.Error(e, "Custom.DestroyAll"); }
+    }
 
     // Une fois par seconde : relit les lampes et reapplique les reglages sauvegardes
     // (utile a l'entree dans l'appart, quand les lumieres sont recreees, et si le jeu remet une valeur).
@@ -57,6 +77,12 @@ public sealed class Plugin : IDalamudPlugin
         try { Sync.Pump(); }
         catch (Exception e) { Log.Error(e, "Sync.Pump"); }
 
+        try { Scanner.ApplyEffects(); }
+        catch (Exception e) { Log.Error(e, "ApplyEffects"); }
+
+        try { Store.ApplyEffects(); }
+        catch (Exception e) { Log.Error(e, "Store.ApplyEffects"); }
+
         var now = Environment.TickCount64;
         if (now - lastTick < 1000) return;
         lastTick = now;
@@ -64,10 +90,11 @@ public sealed class Plugin : IDalamudPlugin
         {
             Scanner.Refresh();
             Scanner.ApplyAll();
+            try { Store.Tick(); } catch (Exception e) { Log.Error(e, "Store.Tick"); }
         }
         catch (Exception e)
         {
-            Log.Error(e, "Erreur pendant la mise a jour des lampes");
+            Log.Error(e, "Error while updating lamps");
         }
     }
 
@@ -78,10 +105,16 @@ public sealed class Plugin : IDalamudPlugin
         Framework.Update -= OnUpdate;
         ClientState.TerritoryChanged -= OnTerritoryChanged;
         PluginInterface.UiBuilder.Draw -= windowSystem.Draw;
+        PluginInterface.UiBuilder.Draw -= Gizmo.Draw;
         PluginInterface.UiBuilder.OpenMainUi -= mainWindow.Toggle;
+        PluginInterface.UiBuilder.OpenConfigUi -= mainWindow.Toggle;
         Sync.Dispose();
+        try { Store.SaveNow(); } catch (Exception e) { Log.Error(e, "Store.SaveNow"); }
+        try { Custom.Dispose(); } catch (Exception e) { Log.Error(e, "Custom.Dispose"); }
         try { Scanner.RestoreAll(); } catch (Exception e) { Log.Error(e, "RestoreAll"); }
+        try { pct?.Dispose(); } catch (Exception e) { Log.Error(e, "Pictomancy.Dispose"); }
         windowSystem.RemoveAllWindows();
         CommandManager.RemoveHandler(CommandName);
+        CommandManager.RemoveHandler(CommandAlias);
     }
 }
