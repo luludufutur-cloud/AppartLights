@@ -35,6 +35,9 @@ public sealed class SyncClient : IDisposable
     private readonly object pendingLock = new();
     private readonly Dictionary<string, Conn> conns = new(); // room id -> connection (game thread only)
     private long lastFlush;
+    // Furniture settings received per apartment (applied when we are in that apartment).
+    private readonly Dictionary<string, Dictionary<string, LampSetting>> lampCache = new();
+    private string lastHome = "";
 
     public bool Running => conns.Count > 0;
     public int Peers => conns.Values.Select(c => c.Peers).DefaultIfEmpty(0).Max();
@@ -97,6 +100,7 @@ public sealed class SyncClient : IDisposable
     {
         foreach (var c in conns.Values) StopConn(c);
         conns.Clear();
+        lampCache.Clear();
     }
 
     public void Dispose() => Stop();
@@ -154,6 +158,17 @@ public sealed class SyncClient : IDisposable
         if (now - lastFlush < 120) return;
         lastFlush = now;
 
+        var homeNow = LightStore.CurrentHome();
+        if (homeNow != lastHome)
+        {
+            lastHome = homeNow;
+            if (homeNow.Length > 0 && lampCache.TryGetValue(homeNow, out var cached))
+            {
+                foreach (var (k, v) in cached) ApplySet(k, v);
+                plugin.Scanner.ApplyAll();
+            }
+        }
+
         List<KeyValuePair<string, bool>> batch;
         lock (pendingLock)
         {
@@ -161,11 +176,14 @@ public sealed class SyncClient : IDisposable
             batch = pending.ToList();
             pending.Clear();
         }
-        var conn = WritableConn(LightStore.CurrentHome()); // furniture settings go to the room of the apartment we are in
+        // Furniture settings go to the room of the apartment we are in, tagged with that apartment.
+        if (homeNow.Length == 0) return;
+        var conn = WritableConn(homeNow);
         if (conn == null) return;
-        foreach (var (key, isSet) in batch)
+        foreach (var (lampKey, isSet) in batch)
         {
-            if (isSet && plugin.Config.Lamps.TryGetValue(key, out var s))
+            var key = homeNow + "|" + lampKey;
+            if (isSet && plugin.Config.Lamps.TryGetValue(lampKey, out var s))
                 _ = SendAsync(conn, JsonSerializer.Serialize(new { t = "set", key, s = Dto(s) }));
             else if (!isSet)
                 _ = SendAsync(conn, JsonSerializer.Serialize(new { t = "reset", key }));
@@ -352,14 +370,14 @@ public sealed class SyncClient : IDisposable
             {
                 var key = root.GetProperty("key").GetString()!;
                 var s = Parse(root.GetProperty("s"));
-                inbox.Enqueue(() => ApplySet(key, s));
+                inbox.Enqueue(() => ReceiveLamp(roomId, key, s));
                 break;
             }
 
             case "reset":
             {
                 var key = root.GetProperty("key").GetString()!;
-                inbox.Enqueue(() => ApplyReset(key));
+                inbox.Enqueue(() => ReceiveLamp(roomId, key, null));
                 break;
             }
 
@@ -388,6 +406,35 @@ public sealed class SyncClient : IDisposable
 
     // ---------- application des messages recus (thread du jeu) ----------
 
+    private static bool SplitKey(string wire, out string home, out string key)
+    {
+        var i = wire.IndexOf('|');
+        if (i < 0) { home = ""; key = wire; return false; }
+        home = wire[..i];
+        key = wire[(i + 1)..];
+        return key.Length > 0;
+    }
+
+    // A furniture setting from a room (s = null: reset). Only apartments that use this room are accepted.
+    private void ReceiveLamp(string roomId, string wireKey, LampSetting? s)
+    {
+        var cur = LightStore.CurrentHome();
+        if (!SplitKey(wireKey, out var home, out var key))
+        {
+            // Old version without apartment: only from the room of the apartment we are in.
+            if (RoomIdFor(cur) != roomId) return;
+            if (s != null) ApplySet(key, s); else ApplyReset(key);
+            return;
+        }
+        if (RoomIdFor(home) != roomId) return;
+        if (!lampCache.TryGetValue(home, out var d)) lampCache[home] = d = new();
+        if (s != null) d[key] = s; else d.Remove(key);
+        if (home == cur)
+        {
+            if (s != null) ApplySet(key, s); else ApplyReset(key);
+        }
+    }
+
     private void ApplySet(string key, LampSetting s)
     {
         plugin.Config.Lamps[key] = s;
@@ -408,12 +455,13 @@ public sealed class SyncClient : IDisposable
     {
         if (list.Count == 0)
         {
-            // Salle vide : on y depose nos reglages actuels pour les joueurs qui arriveront
-            // (seulement si c'est la room de l'appartement ou l'on est).
+            // Empty room: put our current settings there for the players who come later
+            // (only the furniture of the apartment we are in, and only if it uses this room).
             if (RoomIdFor(LightStore.CurrentHome()) != roomId) return;
-            foreach (var key in plugin.Config.Lamps.Keys.ToList()) QueueSet(key);
+            var here = plugin.Scanner.Lamps.Select(x => x.Key).ToHashSet();
+            foreach (var key in plugin.Config.Lamps.Keys.Where(here.Contains).ToList()) QueueSet(key);
             return;
         }
-        foreach (var (key, s) in list) ApplySet(key, s);
+        foreach (var (key, s) in list) ReceiveLamp(roomId, key, s);
     }
 }
