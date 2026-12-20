@@ -181,6 +181,17 @@ public sealed unsafe class CustomLights : IDisposable
         return true;
     }
 
+    // Intensity only (used for on / off); same refresh as Update.
+    public void SetIntensity(nint addr, float v)
+    {
+        if (!Created.Contains(addr)) return;
+        var r = ((SceneLightEx*)addr)->RenderLight;
+        if (r == null) return;
+        r->Color.Intensity = v;
+        *(ulong*)(addr + 56) |= 2u;
+        try { MakeVisible((SceneLightEx*)addr); } catch (Exception e) { Plugin.Log.Error(e, "MakeVisible"); }
+    }
+
     public void SetColor(nint addr, Vector3 rgb)
     {
         if (!Created.Contains(addr)) return;

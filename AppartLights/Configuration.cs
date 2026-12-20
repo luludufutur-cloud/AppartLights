@@ -35,6 +35,7 @@ public class Preset
 public class SavedLight
 {
     public string Id { get; set; } = "";
+    public bool On { get; set; } = true;
     public string Name { get; set; } = "Light";
     public uint Shape { get; set; } = 2;
     public float X { get; set; }

@@ -13,6 +13,8 @@ public sealed class RainbowFx
     public float Period = 10f;
     public float Wave;
     public Vector3 Base = Vector3.One; // colour used when the effect is off (and what is saved / sent)
+    public bool Off;                   // light switched off (intensity forced to 0)
+    public float RealIntensity = 1f;   // intensity to restore / save while it is off
 }
 
 // Remembers the custom lights of each apartment and shares them with the other players of the sync room.
@@ -58,6 +60,39 @@ public sealed unsafe class LightStore
         var f = FxOf(addr);
         f.On = false;
         f.Base = rgb;
+    }
+
+    public bool IsOn(nint addr) => !FxOf(addr).Off;
+
+    public float IntensityOf(nint addr)
+    {
+        var f = FxOf(addr);
+        if (f.Off) return f.RealIntensity;
+        return plugin.Custom.GetParams(addr, out _, out var i, out _, out _, out _) ? i : 1f;
+    }
+
+    public void SetIntensity(nint addr, float v)
+    {
+        var f = FxOf(addr);
+        f.RealIntensity = v;
+        if (!f.Off) plugin.Custom.SetIntensity(addr, v);
+    }
+
+    public void SetOn(nint addr, bool on)
+    {
+        var f = FxOf(addr);
+        if (on == !f.Off) return;
+        if (!on)
+        {
+            f.RealIntensity = IntensityOf(addr);
+            f.Off = true;
+            plugin.Custom.SetIntensity(addr, 0f);
+        }
+        else
+        {
+            f.Off = false;
+            plugin.Custom.SetIntensity(addr, f.RealIntensity);
+        }
     }
 
     public void Forget(nint addr) { Names.Remove(addr); Fx.Remove(addr); ids.Remove(addr); }
@@ -184,15 +219,15 @@ public sealed unsafe class LightStore
         }
         if (addr == 0)
         {
-            addr = c.Create(pos, rgb, l.Intensity, l.Range, plugin.Scanner.RoomLightParent, l.Shape, l.Length, 0f, 0f, l.FalloffType, l.Falloff);
+            addr = c.Create(pos, rgb, l.On ? l.Intensity : 0f, l.Range, plugin.Scanner.RoomLightParent, l.Shape, l.Length, 0f, 0f, l.FalloffType, l.Falloff);
             if (addr == 0) return false;
             ids[addr] = id;
         }
         else
-            c.Update(addr, rgb, l.Intensity, l.Range, l.Length, 0f, 0f, l.FalloffType, l.Falloff);
+            c.Update(addr, rgb, l.On ? l.Intensity : 0f, l.Range, l.Length, 0f, 0f, l.FalloffType, l.Falloff);
         c.SetTransform(addr, pos, new Quaternion(l.QX, l.QY, l.QZ, l.QW), new Vector3(l.Length, 1f, 1f));
         Names[addr] = l.Name;
-        Fx[addr] = new RainbowFx { On = l.RainbowOn, Period = l.RainbowPeriod, Wave = l.RainbowWave, Base = rgb };
+        Fx[addr] = new RainbowFx { On = l.RainbowOn, Period = l.RainbowPeriod, Wave = l.RainbowWave, Base = rgb, Off = !l.On, RealIntensity = l.Intensity };
         l.Id = id;
         sent[id] = l; // what we just applied is what the others have: do not send it back
         return true;
@@ -255,7 +290,7 @@ public sealed unsafe class LightStore
     private static bool Near(float a, float b) => MathF.Abs(a - b) < 1e-3f;
 
     private static bool Same(SavedLight a, SavedLight b) =>
-        a.Name == b.Name && a.Shape == b.Shape && a.FalloffType == b.FalloffType && a.RainbowOn == b.RainbowOn
+        a.Name == b.Name && a.On == b.On && a.Shape == b.Shape && a.FalloffType == b.FalloffType && a.RainbowOn == b.RainbowOn
         && Near(a.X, b.X) && Near(a.Y, b.Y) && Near(a.Z, b.Z)
         && Near(a.QX, b.QX) && Near(a.QY, b.QY) && Near(a.QZ, b.QZ) && Near(a.QW, b.QW)
         && Near(a.Length, b.Length) && Near(a.R, b.R) && Near(a.G, b.G) && Near(a.B, b.B)
@@ -275,10 +310,11 @@ public sealed unsafe class LightStore
             c.GetTransform(addr, out var pos, out var rot, out var scale);
             Fx.TryGetValue(addr, out var fx);
             if (fx is { On: true }) rgb = fx.Base; // the live colour changes every frame in rainbow mode
+            if (fx is { Off: true }) inten = fx.RealIntensity; // the live value is 0 while it is off
             list.Add(new SavedLight
             {
                 Id = IdOf(addr),
-                Name = NameOf(addr), Shape = shape,
+                Name = NameOf(addr), Shape = shape, On = !(fx?.Off ?? false),
                 X = pos.X, Y = pos.Y, Z = pos.Z,
                 QX = rot.X, QY = rot.Y, QZ = rot.Z, QW = rot.W,
                 Length = scale.X,

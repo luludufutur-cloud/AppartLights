@@ -121,7 +121,7 @@ public sealed class SyncClient : IDisposable
         if (!Running) return;
         var dto = new
         {
-            home, name = l.Name, shape = l.Shape,
+            home, name = l.Name, on = l.On, shape = l.Shape,
             x = l.X, y = l.Y, z = l.Z, qx = l.QX, qy = l.QY, qz = l.QZ, qw = l.QW,
             len = l.Length, r = l.R, g = l.G, b = l.B, i = l.Intensity, range = l.Range,
             ft = l.FalloffType, fo = l.Falloff, rb = l.RainbowOn, rp = l.RainbowPeriod, rw = l.RainbowWave,
@@ -142,6 +142,7 @@ public sealed class SyncClient : IDisposable
         return new SavedLight
         {
             Name = e.TryGetProperty("name", out var n) ? n.GetString() ?? "Light" : "Light",
+            On = !(e.TryGetProperty("on", out var on) && on.ValueKind == JsonValueKind.False),
             Shape = (uint)Math.Clamp((int)F("shape", 2), 0, 99),
             X = F("x", 0), Y = F("y", 0), Z = F("z", 0),
             QX = F("qx", 0), QY = F("qy", 0), QZ = F("qz", 0), QW = F("qw", 1),
