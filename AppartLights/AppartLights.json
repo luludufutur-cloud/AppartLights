@@ -1,0 +1,12 @@
+{
+    "Author": "Arka",
+    "Name": "Appart Lights",
+    "Punchline": "Allume, eteint et colore les lampes de ton appartement.",
+    "Description": "Liste les meubles lumineux d'un interieur de housing et permet d'allumer/eteindre, regler l'intensite et changer la couleur, avec selection groupee. Les reglages sont sauvegardes. Synchronisation optionnelle avec d'autres joueurs via un serveur relais (les autres joueurs doivent avoir le plugin).",
+    "InternalName": "AppartLights",
+    "AssemblyVersion": "0.2.0.0",
+    "RepoUrl": "https://github.com/luludufutur-cloud/AppartLights",
+    "ApplicableVersion": "any",
+    "DalamudApiLevel": 15,
+    "Tags": ["housing", "utility"]
+}

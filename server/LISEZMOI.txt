@@ -1,0 +1,19 @@
+Relais AppartLights (teste ici avec de faux clients : jonction, etat de salle, transmission, reset, salle invalide, salle videe).
+Le plugin C# qui s'y connecte n'est PAS encore teste en jeu.
+
+Lancer le serveur (Python 3.9+) :
+    pip install -r requirements.txt
+    python server.py            (port 8765 ; variable d'environnement PORT pour changer)
+
+Test sur ton PC (sans internet) :
+    Dans le plugin : Serveur = ws://localhost:8765 , Code de la salle = ce que tu veux (6 caracteres min.)
+    Seul le localhost est accepte en ws:// ; tout le reste doit etre en wss://.
+
+Pour que tes amis se connectent :
+    - Il faut heberger ce script sur une machine joignable (VPS, ou ton PC avec redirection de port).
+    - Il faut du TLS : mettre un proxy devant (ex. Caddy : "mon-nom.exemple { reverse_proxy localhost:8765 }")
+      et mettre wss://mon-nom.exemple dans le plugin. Connexion par nom DNS, pas par IP.
+    - Chacun installe AppartLights, entre le meme serveur et le meme code de salle.
+
+Ce que le serveur voit : le hash du code de salle, les cles de meubles ("id@x,y,z") et les reglages. Aucun nom de joueur. Rien n'est ecrit sur disque ni journalise.
+Limites : 30 joueurs par salle, 500 lampes par salle, messages de 64 Ko max.

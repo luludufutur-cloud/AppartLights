@@ -1,0 +1,14 @@
+AppartLights v0.1 - NON COMPILE, NON TESTE (base : LightTester, valide en jeu sur des bougies)
+
+1. Desactiver Light Tester dans /xlplugins (Dev Tools) pour eviter deux plugins qui touchent aux memes lumieres.
+2. Dans ce dossier : dotnet build -c Debug
+3. /xlsettings > Experimental > Dev Plugin Locations > ajouter
+   AppartLights\bin\x64\Debug\AppartLights.dll > + > Enabled > sauvegarder.
+4. /xlplugins > Dev Tools > activer Appart Lights.
+5. Dans l'appart : /lampes. Choisir une lampe, Allumee / Intensite / Couleur.
+   Les reglages sont sauvegardes et reappliques chaque seconde (et a l'entree dans l'appart).
+6. Si le build echoue, copier les erreurs a Claude. Logs : /xllog.
+
+SYNCHRONISATION (v0.2, non teste en jeu) : voir le dossier "server" et LISEZMOI.txt dedans.
+Dans /lampes : section "Synchronisation avec les autres joueurs" (serveur, code de salle, Se connecter).
+Tous les joueurs de la salle peuvent modifier les lampes ; le dernier changement l'emporte.
