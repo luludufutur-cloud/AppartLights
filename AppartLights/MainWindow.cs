@@ -195,6 +195,9 @@ public sealed class MainWindow : Window
         g.Target = 0;
     }
 
+    // The window follows the game UI: hidden with it, while the light effects stay visible.
+    public override bool DrawConditions() => !Plugin.GameGui.GameUiHidden;
+
     public override void OnClose() => EndEdit();
 
     private void SpawnLight(int shape)

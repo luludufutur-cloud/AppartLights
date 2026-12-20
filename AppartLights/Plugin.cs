@@ -62,6 +62,12 @@ public sealed class Plugin : IDalamudPlugin
                 HelpMessage = "Opens the apartment lights window."
             });
 
+        // Keep the LED bars (drawn through this plugin's UI) visible when the game UI is hidden,
+        // in cutscenes and in GPose. The settings window hides itself instead (see MainWindow.DrawConditions).
+        PluginInterface.UiBuilder.DisableUserUiHide = true;
+        PluginInterface.UiBuilder.DisableCutsceneUiHide = true;
+        PluginInterface.UiBuilder.DisableGposeUiHide = true;
+
         PluginInterface.UiBuilder.Draw += windowSystem.Draw;
         PluginInterface.UiBuilder.Draw += Gizmo.Draw;
         PluginInterface.UiBuilder.OpenMainUi += mainWindow.Toggle;
