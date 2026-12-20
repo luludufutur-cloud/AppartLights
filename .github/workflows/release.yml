@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     branches: [main]
-    paths: ['AppartLights/**']
+    paths: ['AppartLights/**', '.github/workflows/release.yml']
 permissions:
   contents: write
 jobs:
