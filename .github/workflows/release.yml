@@ -1,7 +1,9 @@
 name: Release
+# Each push that changes the plugin builds it and publishes a release named after <Version> in AppartLights.csproj.
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths: ['AppartLights/**']
 permissions:
   contents: write
 jobs:
@@ -12,14 +14,14 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Set version from tag
+      - name: Read version
+        id: ver
         shell: pwsh
         run: |
-          $v = "${{ github.ref_name }}".TrimStart('v')
-          $csproj = "AppartLights/AppartLights.csproj"
-          $json = "AppartLights/AppartLights.json"
-          (Get-Content $csproj -Raw) -replace '<Version>[^<]*</Version>', "<Version>$v</Version>" | Set-Content $csproj -NoNewline
-          (Get-Content $json -Raw) -replace '"AssemblyVersion":\s*"[^"]*"', "`"AssemblyVersion`": `"$v.0`"" | Set-Content $json -NoNewline
+          $v = ([xml](Get-Content AppartLights/AppartLights.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          $j = (Get-Content AppartLights/AppartLights.json -Raw | ConvertFrom-Json).AssemblyVersion
+          if ($j -ne "$v.0") { throw "AssemblyVersion ($j) does not match Version ($v)" }
+          "v=$v" >> $env:GITHUB_OUTPUT
       - name: Build
         run: dotnet build AppartLights/AppartLights.csproj -c Release -p:RestoreLockedMode=false
       - name: Zip
@@ -29,4 +31,8 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" AppartLights.zip --title "${{ github.ref_name }}" --notes "Automatic build"
+        run: |
+          $tag = "v${{ steps.ver.outputs.v }}"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) { gh release upload $tag AppartLights.zip --clobber }
+          else { gh release create $tag AppartLights.zip --target ${{ github.sha }} --title $tag --notes "Automatic build" }
