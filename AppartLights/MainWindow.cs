@@ -487,7 +487,7 @@ public sealed class MainWindow : Window
             ImGui.TextUnformatted("Color");
             ImGui.SameLine(LabelW);
             ImGui.SetNextItemWidth(SliderW);
-            var colorChanged = ImGui.ColorEdit3("##cc", ref customRgb, ImGuiColorEditFlags.DisplayRGB);
+            var colorChanged = ImGui.ColorEdit3("##cc", ref customRgb, ImGuiColorEditFlags.None);
             changed |= colorChanged;
             if (colorChanged) store.ColorPicked(customSel, customRgb);
             var fx = store.FxOf(customSel);
