@@ -98,6 +98,16 @@ public sealed class MainWindow : Window
         ImGui.SetNextItemWidth(SliderW);
         var r = ImGui.SliderFloat($"##{label}", ref v, min, max, fmt);
         if (tip.Length > 0) Tip(tip);
+        // The same value, typed.
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(72f);
+        var typed = v;
+        if (ImGui.InputFloat($"##{label}t", ref typed, 0f, 0f, "%.2f", ImGuiInputTextFlags.None))
+        {
+            v = Math.Clamp(typed, min, max);
+            r = true;
+        }
+        Tip("Type a value");
         return r;
     }
 
@@ -169,6 +179,14 @@ public sealed class MainWindow : Window
     // ---------- custom lights: add / edit ----------
 
     private bool editing;
+    private nint dragAddr;                       // light being dragged into a category
+    private readonly List<(Vector2 min, Vector2 max, string cat)> dropRects = new();
+    private int pickAttr;                        // eyedropper: 0 none, 1 color, 2 intensity, 3 range, 4 falloff
+    private bool pendingUpdate;
+    private float spawnStep = 1f;
+    private string renameCat = "", renameBuf = "";
+    private bool openRename;
+    private string? deleteCat;
     private bool choosingType;
 
     private void BeginEdit(nint addr)
@@ -177,6 +195,7 @@ public sealed class MainWindow : Window
         SelectLight(addr);
         editing = true;
         choosingType = false;
+        pickAttr = 0;
         var g = plugin.Gizmo;
         g.Enabled = true;
         g.Outline = true;
@@ -188,6 +207,7 @@ public sealed class MainWindow : Window
         confirmDelete = false;
         editing = false;
         choosingType = false;
+        pickAttr = 0;
         customSel = 0;
         var g = plugin.Gizmo;
         g.Enabled = false;
@@ -200,6 +220,94 @@ public sealed class MainWindow : Window
 
     public override void OnClose() => EndEdit();
 
+    private static void YawPitchOf(Quaternion rot, out float yaw, out float pitch)
+    {
+        var fwd = Vector3.Transform(Vector3.UnitZ, rot);
+        yaw = MathF.Atan2(fwd.X, fwd.Z) * 180f / MathF.PI;
+        pitch = MathF.Asin(Math.Clamp(-fwd.Y, -1f, 1f)) * 180f / MathF.PI;
+    }
+
+    // Horizontal direction that goes to the right on your screen, around a point in the world.
+    private static Vector3 ScreenRight(Vector3 p)
+    {
+        var gg = Plugin.GameGui;
+        if (gg.WorldToScreen(p, out var s0) && gg.WorldToScreen(p + Vector3.UnitX, out var sx) && gg.WorldToScreen(p + Vector3.UnitZ, out var sz))
+        {
+            var v = new Vector3(sx.X - s0.X, 0f, sz.X - s0.X);
+            if (v.LengthSquared() > 1e-6f) return Vector3.Normalize(v);
+        }
+        return Vector3.UnitX;
+    }
+
+    // A new light with the same settings as `src` (colour, intensity, range, shape, rainbow, on/off, category).
+    private nint CloneLight(nint src, Vector3 offset)
+    {
+        var c = plugin.Custom;
+        var st = plugin.Store;
+        if (!c.GetParams(src, out var rgb, out _, out var range, out var ft, out var fo)) return 0;
+        c.GetRender(src, out var shape, out _);
+        c.GetTransform(src, out var pos, out var rot, out var sc);
+        YawPitchOf(rot, out var yaw, out var pitch);
+        var f = st.FxOf(src);
+        var col = f.On ? f.Base : rgb;
+        var addr = c.Create(pos + offset, col, st.IntensityOf(src), range, plugin.Scanner.RoomLightParent, shape, sc.X, yaw, pitch, ft, fo);
+        if (addr == 0) { customMsg = "Failed: " + c.Status; return 0; }
+
+        var used = new HashSet<string>(st.Names.Values);
+        var baseName = st.NameOf(src);
+        var nm = baseName + " copy";
+        for (var i = 2; used.Contains(nm); i++) nm = $"{baseName} copy {i}";
+        st.Names[addr] = nm;
+
+        var nf = st.FxOf(addr);
+        nf.On = f.On; nf.Period = f.Period; nf.Wave = f.Wave; nf.Base = col;
+        st.SetCategory(addr, st.CategoryOf(src));
+        if (f.Off) st.SetOn(addr, false);
+        return addr;
+    }
+
+    private void StartEditing(nint addr)
+    {
+        if (addr == 0) return;
+        openGroups.Add("__cat:" + plugin.Store.CategoryOf(addr));
+        BeginEdit(addr);
+    }
+
+    private void DuplicateLight(nint src) => StartEditing(CloneLight(src, Vector3.Zero));
+
+    // New light next to `src`, to its left (sign -1) or right (+1) as you see it on screen.
+    private void SpawnBeside(nint src, int sign) =>
+        StartEditing(CloneLight(src, ScreenRight(plugin.Custom.GetPosition(src)) * (spawnStep * sign)));
+
+    // Eyedropper: copies one attribute of another light onto the one being edited.
+    private void ApplyPick(nint src)
+    {
+        var c = plugin.Custom;
+        var st = plugin.Store;
+        if (!c.GetParams(src, out var rgb, out _, out var range, out var ft, out var fo)) return;
+        switch (pickAttr)
+        {
+            case 1:
+                var f = st.FxOf(src);
+                customRgb = f.On ? f.Base : rgb;
+                st.ColorPicked(customSel, customRgb);
+                break;
+            case 2: customInt = st.IntensityOf(src); break;
+            case 3: customRange = range; break;
+            case 4: customFalloffType = (int)ft; customFalloff = fo; break;
+        }
+        pickAttr = 0;
+        pendingUpdate = true;
+    }
+
+    private void PickBtn(int attr, string tip)
+    {
+        ImGui.SameLine();
+        var active = pickAttr == attr;
+        using var col = ImRaii.PushColor(ImGuiCol.Button, AccentDim, active);
+        if (IconBtn(FontAwesomeIcon.EyeDropper, tip, "pick" + attr)) pickAttr = active ? 0 : attr;
+    }
+
     private void SpawnLight(int shape)
     {
         var c = plugin.Custom;
@@ -210,7 +318,7 @@ public sealed class MainWindow : Window
         var addr = c.Create(pp + new Vector3(0f, customH, 0f), customRgb, customInt, customRange, plugin.Scanner.RoomLightParent, (uint)customShape, customLen, customYaw, customPitch, (uint)customFalloffType, customFalloff);
         if (addr == 0) { customMsg = "Failed: " + c.Status; choosingType = false; return; }
         plugin.Store.Names[addr] = plugin.Store.NewName();
-        openGroups.Add("__mylights");
+        openGroups.Add("__cat:");
         customMsg = "";
         BeginEdit(addr);
     }
@@ -273,6 +381,12 @@ public sealed class MainWindow : Window
         if (PrimaryBtn(FontAwesomeIcon.Check, "Done", "done")) { EndEdit(); return; }
         Tip("Close the editor (hides the gizmo and the outline).");
         ImGui.TextColored(Muted, "Move the light in the world with the gizmo, adjust it below, then click Done.");
+        if (pickAttr != 0)
+        {
+            ImGui.TextColored(Accent, "Eyedropper: click another light in the list to copy its " + new[] { "", "color", "intensity", "range", "falloff" }[pickAttr] + ".");
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Cancel##pickc")) pickAttr = 0;
+        }
 
         if (ImGui.CollapsingHeader("General", ImGuiTreeNodeFlags.DefaultOpen))
         {
@@ -289,6 +403,11 @@ public sealed class MainWindow : Window
             var selOn = store.IsOn(customSel);
             if (ImGui.Checkbox("On##edon", ref selOn)) store.SetOn(customSel, selOn);
 
+            var catItems = new[] { "My lights" }.Concat(plugin.Config.Categories).ToArray();
+            var catIdx = Math.Max(0, plugin.Config.Categories.IndexOf(store.CategoryOf(customSel)) + 1);
+            if (ComboRow("Category", ref catIdx, catItems))
+                store.SetCategory(customSel, catIdx == 0 ? "" : plugin.Config.Categories[catIdx - 1]);
+
             var shapeNames = new[] { "Round", "Spot (cone)", "Panel (flat)", "LED strip (line)" };
             var shapeIdx = customShape - 2;
             if (ComboRow("Type", ref shapeIdx, shapeNames))
@@ -297,12 +416,14 @@ public sealed class MainWindow : Window
                 // changing the type = the light is recreated at the same place
                 var pos = c.GetPosition(customSel);
                 var keepName = store.NameOf(customSel);
+                var keepCat = store.CategoryOf(customSel);
                 var keepFx = store.FxOf(customSel);
                 store.Forget(customSel);
                 c.Destroy(customSel);
                 customSel = c.Create(pos, customRgb, customInt, customRange, plugin.Scanner.RoomLightParent, (uint)customShape, customLen, customYaw, customPitch, (uint)customFalloffType, customFalloff);
                 if (customSel == 0) { EndEdit(); return; }
                 store.Names[customSel] = keepName;
+                store.SetCategory(customSel, keepCat);
                 store.Fx[customSel] = keepFx;
                 if (keepFx.Off) c.SetIntensity(customSel, 0f);
                 g.Target = customSel;
@@ -319,7 +440,8 @@ public sealed class MainWindow : Window
             customLen = gs.X;
         }
 
-        var changed = false;
+        var changed = pendingUpdate;
+        pendingUpdate = false;
         if (ImGui.CollapsingHeader("Placement", ImGuiTreeNodeFlags.DefaultOpen))
         {
             ImGui.AlignTextToFramePadding();
@@ -343,6 +465,20 @@ public sealed class MainWindow : Window
             changed |= SliderRow("Orientation", ref customYaw, -180f, 180f, "%.0f deg", "Rotation around the vertical axis.");
             changed |= SliderRow("Tilt", ref customPitch, -90f, 90f, "%.0f deg", "Up / down angle.");
             if (customShape == 5) changed |= SliderRow("Length", ref customLen, 0.2f, 20f, "%.1f m");
+
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted("Add beside");
+            ImGui.SameLine(LabelW);
+            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.ArrowLeft, "Left")) { SpawnBeside(customSel, -1); return; }
+            Tip("New light with the same settings, to the left of this one (as you see it on screen).");
+            ImGui.SameLine();
+            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.ArrowRight, "Right")) { SpawnBeside(customSel, 1); return; }
+            Tip("New light with the same settings, to the right of this one (as you see it on screen).");
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(80f);
+            ImGui.InputFloat("##step", ref spawnStep, 0f, 0f, "%.1f m", ImGuiInputTextFlags.None);
+            spawnStep = Math.Clamp(spawnStep, 0.1f, 50f);
+            Tip("Distance between the two lights.");
         }
 
         if (ImGui.CollapsingHeader("Color", ImGuiTreeNodeFlags.DefaultOpen))
@@ -350,7 +486,8 @@ public sealed class MainWindow : Window
             ImGui.AlignTextToFramePadding();
             ImGui.TextUnformatted("Color");
             ImGui.SameLine(LabelW);
-            var colorChanged = ImGui.ColorEdit3("##cc", ref customRgb, ImGuiColorEditFlags.NoInputs);
+            ImGui.SetNextItemWidth(SliderW);
+            var colorChanged = ImGui.ColorEdit3("##cc", ref customRgb, ImGuiColorEditFlags.DisplayRGB);
             changed |= colorChanged;
             if (colorChanged) store.ColorPicked(customSel, customRgb);
             var fx = store.FxOf(customSel);
@@ -358,6 +495,7 @@ public sealed class MainWindow : Window
             ImGui.SameLine();
             if (ImGui.Checkbox("RGB##crgb", ref rgbOn)) store.SetRainbow(customSel, rgbOn);
             Tip("Rainbow effect (synced with the room).");
+            PickBtn(1, "Eyedropper: copy the color of another light");
             if (fx.On)
             {
                 var per = fx.Period;
@@ -370,10 +508,13 @@ public sealed class MainWindow : Window
         if (ImGui.CollapsingHeader("Light", ImGuiTreeNodeFlags.DefaultOpen))
         {
             changed |= SliderRow("Intensity", ref customInt, 0f, 10f, "%.2f");
+            PickBtn(2, "Eyedropper: copy the intensity of another light");
             changed |= SliderRow("Range", ref customRange, 0.2f, 50f, "%.1f m", "How far the glow reaches (thickness of the glow around the light).");
+            PickBtn(3, "Eyedropper: copy the range of another light");
             var fallNames = new[] { "Linear (soft)", "Quadratic", "Cubic (sharp)" };
             changed |= ComboRow("Falloff", ref customFalloffType, fallNames);
             changed |= SliderRow("Hardness", ref customFalloff, 0.1f, 8f, "%.1f", "How abruptly the light fades away.");
+            PickBtn(4, "Eyedropper: copy the falloff (type and hardness) of another light");
         }
 
         if (changed)
@@ -402,6 +543,9 @@ public sealed class MainWindow : Window
         if (!confirmDelete)
         {
             if (IconBtn(FontAwesomeIcon.Trash, "Delete this light", "del")) confirmDelete = true;
+            ImGui.SameLine();
+            if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Copy, "Duplicate")) { DuplicateLight(customSel); return; }
+            Tip("New light with the same settings, at the same place (move it with the gizmo).");
         }
         else
         {
@@ -717,6 +861,18 @@ public sealed class MainWindow : Window
             ImGui.EndPopup();
         }
         ImGui.SameLine();
+        if (IconBtn(FontAwesomeIcon.FolderPlus, "New category: drag your lights into it", "newcat"))
+        {
+            var cfg = plugin.Config;
+            var n = cfg.Categories.Count + 1;
+            while (cfg.Categories.Contains("Category " + n)) n++;
+            var nm = "Category " + n;
+            cfg.Categories.Add(nm);
+            plugin.Save();
+            openGroups.Add("__cat:" + nm);
+            renameCat = nm; renameBuf = nm; openRename = true;
+        }
+        ImGui.SameLine();
         ImGui.SetNextItemWidth(Math.Max(120f, ImGui.GetContentRegionAvail().X - 110f));
         ImGui.InputTextWithHint("##cherche", "Search a lamp type", ref search, 64);
         ImGui.SameLine();
@@ -770,56 +926,149 @@ public sealed class MainWindow : Window
         }
     }
 
-    // The lights you created yourself, controlled like the furniture lamps (on / off, colour, RGB, intensity).
-    private void DrawCustomGroup()
+    // The lights you created yourself, in categories you make (drag a light onto a category to move it).
+    private void DrawCustomGroups()
     {
         var c = plugin.Custom;
         var st = plugin.Store;
-        var addrs = c.Created.ToArray();
-        if (addrs.Length == 0) return;
-        const string gid = "__mylights";
+        var cfg = plugin.Config;
+        var all = c.Created.ToArray();
+        if (all.Length == 0 && cfg.Categories.Count == 0) return;
+        dropRects.Clear();
+        DrawLightGroup("", "My lights", all.Where(a => st.CategoryOf(a).Length == 0).ToArray());
+        foreach (var cat in cfg.Categories.ToList())
+            DrawLightGroup(cat, cat, all.Where(a => st.CategoryOf(a) == cat).ToArray());
+
+        if (deleteCat != null)
+        {
+            var d = deleteCat;
+            deleteCat = null;
+            cfg.Categories.Remove(d);
+            foreach (var k in cfg.LightCategory.Where(kv => kv.Value == d).Select(kv => kv.Key).ToList()) cfg.LightCategory.Remove(k);
+            plugin.Save();
+        }
+        HandleDrop();
+    }
+
+    private void HandleDrop()
+    {
+        if (dragAddr == 0) return;
+        var c = plugin.Custom;
+        var st = plugin.Store;
+        if (!c.Created.Contains(dragAddr)) { dragAddr = 0; return; }
+        var mp = ImGui.GetMousePos();
+        string? target = null;
+        foreach (var (mn, mx, cat) in dropRects)
+        {
+            if (mp.X < mn.X || mp.X > mx.X || mp.Y < mn.Y || mp.Y > mx.Y) continue;
+            target = cat;
+            ImGui.GetWindowDrawList().AddRect(mn, mx, ImGui.GetColorU32(Accent), 4f);
+            break;
+        }
+        ImGui.SetTooltip(target == null ? $"Moving {st.NameOf(dragAddr)}: drop it on a category" : $"Move {st.NameOf(dragAddr)} to {(target.Length == 0 ? "My lights" : target)}");
+        if (ImGui.IsMouseReleased(ImGuiMouseButton.Left))
+        {
+            if (target != null && st.CategoryOf(dragAddr) != target)
+            {
+                st.SetCategory(dragAddr, target);
+                openGroups.Add("__cat:" + target);
+            }
+            dragAddr = 0;
+        }
+        else if (!ImGui.IsMouseDown(ImGuiMouseButton.Left)) dragAddr = 0;
+    }
+
+    private void RenameCategory(string old, string name)
+    {
+        var cfg = plugin.Config;
+        name = name.Trim();
+        if (name.Length == 0 || name == old) return;
+        if (name.Equals("My lights", StringComparison.OrdinalIgnoreCase) || cfg.Categories.Any(x => x.Equals(name, StringComparison.OrdinalIgnoreCase))) return;
+        var i = cfg.Categories.IndexOf(old);
+        if (i < 0) return;
+        cfg.Categories[i] = name;
+        foreach (var k in cfg.LightCategory.Where(kv => kv.Value == old).Select(kv => kv.Key).ToList()) cfg.LightCategory[k] = name;
+        if (openGroups.Remove("__cat:" + old)) openGroups.Add("__cat:" + name);
+        plugin.Save();
+    }
+
+    // One category: header (on / off, colour, rainbow for all its lights) and its lights.
+    private void DrawLightGroup(string cat, string title, nint[] addrs)
+    {
+        var c = plugin.Custom;
+        var st = plugin.Store;
+        var gid = "__cat:" + cat;
+        var id = cat.Length == 0 ? "def" : cat;
         var open = openGroups.Contains(gid);
-        if (ImGui.SmallButton($"{(open ? "v" : ">")}##gomy"))
+        var wp = ImGui.GetWindowPos();
+        var ww = ImGui.GetWindowWidth();
+        var top = ImGui.GetCursorScreenPos().Y;
+
+        if (ImGui.SmallButton($"{(open ? "v" : ">")}##go{id}"))
         {
             if (open) openGroups.Remove(gid); else openGroups.Add(gid);
         }
         ImGui.SameLine();
-        var gon = addrs.All(st.IsOn);
-        if (ImGui.Checkbox("##gonmy", ref gon)) foreach (var a in addrs) st.SetOn(a, gon);
-        Tip("Turn all your lights on / off");
+        if (addrs.Length > 0)
+        {
+            var gon = addrs.All(st.IsOn);
+            if (ImGui.Checkbox($"##gon{id}", ref gon)) foreach (var a in addrs) st.SetOn(a, gon);
+            Tip("Turn all the lights of this category on / off");
+        }
+        else ImGui.Dummy(new Vector2(ImGui.GetFrameHeight(), ImGui.GetFrameHeight()));
         ImGui.SameLine();
         ImGui.PushStyleColor(ImGuiCol.Text, Accent);
-        var clicked = ImGui.Selectable($"My lights  ({addrs.Length})##gnmy", false, ImGuiSelectableFlags.None, new Vector2(GroupNameW, 0f));
+        var clicked = ImGui.Selectable($"{title}  ({addrs.Length})##gn{id}", false, ImGuiSelectableFlags.None, new Vector2(GroupNameW, 0f));
         ImGui.PopStyleColor();
         if (clicked)
         {
             if (open) openGroups.Remove(gid); else openGroups.Add(gid);
         }
-        ImGui.SameLine();
-        var first = addrs[0];
-        var gcol = st.FxOf(first).On ? st.FxOf(first).Base : c.GetColor(first);
-        if (ImGui.ColorEdit3("##gcolmy", ref gcol, ImGuiColorEditFlags.NoInputs))
-            foreach (var a in addrs) { st.ColorPicked(a, gcol); c.SetColor(a, gcol); }
-        Tip("Color of all your lights");
-        ImGui.SameLine();
-        var grgb = addrs.All(a => st.FxOf(a).On);
-        if (ImGui.Checkbox("RGB##grgbmy", ref grgb)) foreach (var a in addrs) st.SetRainbow(a, grgb);
-        Tip("Rainbow (synced with the room)");
+        if (addrs.Length > 0)
+        {
+            ImGui.SameLine();
+            var first = addrs[0];
+            var gcol = st.FxOf(first).On ? st.FxOf(first).Base : c.GetColor(first);
+            if (ImGui.ColorEdit3($"##gcol{id}", ref gcol, ImGuiColorEditFlags.NoInputs))
+                foreach (var a in addrs) { st.ColorPicked(a, gcol); c.SetColor(a, gcol); }
+            Tip("Color of all the lights of this category");
+            ImGui.SameLine();
+            var grgb = addrs.All(a => st.FxOf(a).On);
+            if (ImGui.Checkbox($"RGB##grgb{id}", ref grgb)) foreach (var a in addrs) st.SetRainbow(a, grgb);
+            Tip("Rainbow (synced with the room)");
+        }
+        if (cat.Length > 0)
+        {
+            ImGui.SameLine();
+            if (IconBtn(FontAwesomeIcon.Pen, "Rename this category", "ren" + id)) { renameCat = cat; renameBuf = cat; openRename = true; }
+            ImGui.SameLine();
+            if (IconBtn(FontAwesomeIcon.Trash, "Delete this category (its lights go back to My lights)", "delc" + id)) deleteCat = cat;
+        }
+        dropRects.Add((new Vector2(wp.X, top - 2f), new Vector2(wp.X + ww, ImGui.GetCursorScreenPos().Y), cat));
         if (!open) return;
 
         ImGui.Indent(24f);
+        if (addrs.Length == 0) ImGui.TextColored(Muted, "Empty: drag lights here.");
         foreach (var a in addrs)
         {
+            var rowTop = ImGui.GetCursorScreenPos().Y;
             var on = st.IsOn(a);
             if (ImGui.Checkbox($"##mon{a}", ref on)) st.SetOn(a, on);
             ImGui.SameLine();
-            if (ImGui.Selectable($"{st.NameOf(a)}##mname{a}", editing && customSel == a, ImGuiSelectableFlags.None, new Vector2(GroupNameW - 24f, 0f))) BeginEdit(a);
-            Tip("Click to edit this light");
+            using (var pc = ImRaii.PushColor(ImGuiCol.Text, Accent, pickAttr != 0 && editing && customSel != a))
+                ImGui.Selectable($"{st.NameOf(a)}##mname{a}", editing && customSel == a, ImGuiSelectableFlags.None, new Vector2(GroupNameW - 24f, 0f));
+            if (ImGui.IsItemActive() && ImGui.IsMouseDragging(ImGuiMouseButton.Left, 6f)) dragAddr = a;
+            if (ImGui.IsItemDeactivated() && ImGui.IsItemHovered() && dragAddr == 0)
+            {
+                if (pickAttr != 0) { if (editing && customSel != a) ApplyPick(a); }
+                else BeginEdit(a);
+            }
+            Tip(pickAttr != 0 ? "Click to copy from this light" : "Click to edit, drag to move into a category");
             ImGui.SameLine();
             var inten = st.IntensityOf(a);
             ImGui.SetNextItemWidth(110f);
             if (ImGui.SliderFloat($"##mint{a}", ref inten, 0f, 10f, "%.2f")) st.SetIntensity(a, inten);
-            Tip("Intensity");
+            Tip("Intensity (Ctrl+click to type a value)");
             ImGui.SameLine();
             var fx = st.FxOf(a);
             var col = fx.On ? fx.Base : c.GetColor(a);
@@ -827,6 +1076,7 @@ public sealed class MainWindow : Window
             ImGui.SameLine();
             var rgb = fx.On;
             if (ImGui.Checkbox($"RGB##mrgb{a}", ref rgb)) st.SetRainbow(a, rgb);
+            dropRects.Add((new Vector2(wp.X, rowTop - 2f), new Vector2(wp.X + ww, ImGui.GetCursorScreenPos().Y), cat));
         }
         ImGui.Unindent(24f);
         ImGui.Spacing();
@@ -859,7 +1109,7 @@ public sealed class MainWindow : Window
         {
             if (child.Success)
             {
-                if (q.Length == 0 || "my lights".Contains(q, StringComparison.OrdinalIgnoreCase)) DrawCustomGroup();
+                if (q.Length == 0 || "my lights".Contains(q, StringComparison.OrdinalIgnoreCase)) DrawCustomGroups();
                 foreach (var g in groups)
                 {
                     var items = g.Items;
@@ -982,6 +1232,22 @@ public sealed class MainWindow : Window
                     ImGui.Spacing();
                 }
             }
+        }
+
+        if (openRename) { ImGui.OpenPopup("##rencat"); openRename = false; }
+        if (ImGui.BeginPopup("##rencat"))
+        {
+            ImGui.TextUnformatted("Category name");
+            ImGui.SetNextItemWidth(200f);
+            var enter = ImGui.InputText("##renamebuf", ref renameBuf, 32, ImGuiInputTextFlags.EnterReturnsTrue);
+            if (PrimaryBtn(FontAwesomeIcon.Check, "OK", "renok") || enter)
+            {
+                RenameCategory(renameCat, renameBuf);
+                ImGui.CloseCurrentPopup();
+            }
+            ImGui.SameLine();
+            if (ImGui.Button("Cancel##renc")) ImGui.CloseCurrentPopup();
+            ImGui.EndPopup();
         }
 
         // On-screen markers: hovered lamps, otherwise the pinned lamp.

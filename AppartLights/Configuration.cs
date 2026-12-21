@@ -81,6 +81,9 @@ public class Configuration : IPluginConfiguration
     public Dictionary<string, List<SavedLight>> HomeLights { get; set; } = new();
     // Ambiances enregistrees (personnelles a chaque joueur).
     public List<Preset> Presets { get; set; } = new();
+    // Categories of custom lights (local to this player: not shared through the relay).
+    public List<string> Categories { get; set; } = new();
+    public Dictionary<string, string> LightCategory { get; set; } = new(); // light id -> category
 
     // Synchronisation avec d'autres joueurs (relais, voir dossier "server").
     public bool SyncEnabled { get; set; }

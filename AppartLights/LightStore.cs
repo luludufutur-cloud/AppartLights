@@ -94,7 +94,26 @@ public sealed unsafe class LightStore
         }
     }
 
-    public void Forget(nint addr) { Names.Remove(addr); Fx.Remove(addr); ids.Remove(addr); }
+    public void Forget(nint addr)
+    {
+        if (ids.TryGetValue(addr, out var id) && plugin.Config.LightCategory.Remove(id)) plugin.Save();
+        Names.Remove(addr); Fx.Remove(addr); ids.Remove(addr);
+    }
+
+    // Category of a custom light ("" = the default group "My lights").
+    public string CategoryOf(nint addr)
+    {
+        var cfg = plugin.Config;
+        return cfg.LightCategory.TryGetValue(IdOf(addr), out var c) && cfg.Categories.Contains(c) ? c : "";
+    }
+
+    public void SetCategory(nint addr, string cat)
+    {
+        var cfg = plugin.Config;
+        var id = IdOf(addr);
+        if (cat.Length == 0) cfg.LightCategory.Remove(id); else cfg.LightCategory[id] = cat;
+        plugin.Save();
+    }
     public void ForgetAll() { Names.Clear(); Fx.Clear(); ids.Clear(); }
 
     private string IdOf(nint addr)
