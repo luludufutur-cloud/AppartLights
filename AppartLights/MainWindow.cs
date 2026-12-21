@@ -164,6 +164,8 @@ public sealed class MainWindow : Window
     private int customFalloffType = 2;
     private float customFalloff = 1.1f;
     private float customLen = 3f, customYaw, customPitch;
+    // Which end of a bar stays put when its length changes: 0 centre, 1 start (-X end), 2 end (+X end). Kept for this session.
+    private readonly Dictionary<nint, int> pivot = new();
     private Quaternion customRot = Quaternion.Identity;   // exact rotation (kept as is unless the Orientation / Tilt sliders move)
 
     private void SelectLight(nint addr)
@@ -300,7 +302,9 @@ public sealed class MainWindow : Window
         c.GetTransform(src, out _, out var rot, out var sc);
         var ax = Vector3.Transform(Vector3.UnitX, rot);
         var dist = shape == 5 ? sc.X : spawnStep;
-        StartEditing(CloneLight(src, ax * (dist * sign)));
+        var n = CloneLight(src, ax * (dist * sign));
+        if (shape == 5 && n != 0) pivot[n] = sign > 0 ? 1 : 2; // the end touching the previous bar stays fixed
+        StartEditing(n);
     }
 
     // Next segment of a strip: starts where this bar ends. dir: 0 straight, 1 left, 2 right, 3 up, 4 down (90 degree corners).
@@ -323,7 +327,9 @@ public sealed class MainWindow : Window
         var half = sc.X * 0.5f;
         // new centre = end of this bar + half a bar along the new direction
         var offset = ax * half + nax * half;
-        StartEditing(CloneLight(src, offset, newRot));
+        var n = CloneLight(src, offset, newRot);
+        if (n != 0) pivot[n] = 1; // its start touches the previous bar: it stays fixed when the length changes
+        StartEditing(n);
     }
 
     // Copy / paste of one value between lights (colour, intensity, range, falloff).
@@ -555,7 +561,13 @@ public sealed class MainWindow : Window
             rotMoved |= SliderRow("Tilt", ref customPitch, -90f, 90f, "%.0f deg", "Up / down angle.");
             if (rotMoved) customRot = Quaternion.CreateFromYawPitchRoll(customYaw * MathF.PI / 180f, customPitch * MathF.PI / 180f, 0f);
             changed |= rotMoved;
-            if (customShape == 5) changed |= SliderRow("Length", ref customLen, 0.2f, 20f, "%.1f m");
+            if (customShape == 5)
+            {
+                changed |= SliderRow("Length", ref customLen, 0.2f, 20f, "%.1f m");
+                var pv = pivot.TryGetValue(customSel, out var pvv) ? pvv : 0;
+                if (ComboRow("Keep fixed", ref pv, new[] { "Centre", "Start (back end)", "End (front end)" })) pivot[customSel] = pv;
+                Tip("Which end of the bar stays in place when you change its length. Set automatically for the bars added with Next segment / Add beside.");
+            }
 
             ImGui.AlignTextToFramePadding();
             ImGui.TextUnformatted("Add beside");
@@ -633,6 +645,17 @@ public sealed class MainWindow : Window
         {
             var offNow = !store.IsOn(customSel);
             if (offNow) store.FxOf(customSel).RealIntensity = customInt;
+            if (customShape == 5 && pivot.TryGetValue(customSel, out var pvt) && pvt != 0)
+            {
+                c.GetTransform(customSel, out var p0, out _, out var s0);
+                if (MathF.Abs(s0.X - customLen) > 1e-4f)
+                {
+                    var axp = Vector3.Normalize(Vector3.Transform(Vector3.UnitX, customRot));
+                    var side = pvt == 1 ? -1f : 1f;
+                    var fixedPt = p0 + axp * (side * s0.X * 0.5f);
+                    c.SetPosition(customSel, fixedPt - axp * (side * customLen * 0.5f));
+                }
+            }
             c.Update(customSel, customRgb, offNow ? 0f : customInt, customRange, customLen, customYaw, customPitch, (uint)customFalloffType, customFalloff, customRot);
         }
 
