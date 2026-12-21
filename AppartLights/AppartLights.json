@@ -4,7 +4,7 @@
     "Punchline": "Turn your apartment lights on and off and change their color.",
     "Description": "Lists the light furniture in a housing interior and lets you turn it on/off, adjust intensity and change color, with group selection. Settings are saved. Optional sync with other players through a relay server (the other players must have the plugin). Can also create custom lights, including LED strips.",
     "InternalName": "AppartLights",
-    "AssemblyVersion": "0.5.1.0",
+    "AssemblyVersion": "0.6.0.0",
     "RepoUrl": "https://github.com/luludufutur-cloud/AppartLights",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,

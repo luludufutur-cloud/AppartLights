@@ -61,6 +61,9 @@ public sealed class Plugin : IDalamudPlugin
         Sync.Refresh();
         mainWindow = new MainWindow(this);
         windowSystem.AddWindow(mainWindow);
+        var editorWindow = new LightEditorWindow(mainWindow);
+        mainWindow.Editor = editorWindow;
+        windowSystem.AddWindow(editorWindow);
 
         foreach (var cmd in new[] { CommandName, CommandAlias })
             CommandManager.AddHandler(cmd, new CommandInfo((_, _) => mainWindow.Toggle())

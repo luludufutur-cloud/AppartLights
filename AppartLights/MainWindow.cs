@@ -184,6 +184,8 @@ public sealed class MainWindow : Window
     // ---------- custom lights: add / edit ----------
 
     private bool editing;
+    private string selectedFolder = "";           // highlighted folder: new lights go into it
+    private nint selectedLight;                   // highlighted light
     private nint dragAddr;                       // light being dragged into a category
     private readonly List<(Vector2 min, Vector2 max, string cat)> dropRects = new();
     private bool pendingUpdate;
@@ -199,6 +201,9 @@ public sealed class MainWindow : Window
         SelectLight(addr);
         editing = true;
         choosingType = false;
+        selectedLight = addr;
+        selectedFolder = plugin.Store.CategoryOf(addr);
+        if (Editor != null) Editor.IsOpen = true;
         var g = plugin.Gizmo;
         g.Enabled = true;
         g.Outline = true;
@@ -211,6 +216,7 @@ public sealed class MainWindow : Window
         editing = false;
         choosingType = false;
         customSel = 0;
+        if (Editor != null) Editor.IsOpen = false;
         var g = plugin.Gizmo;
         g.Enabled = false;
         g.Outline = false;
@@ -256,11 +262,14 @@ public sealed class MainWindow : Window
         var addr = c.Create(pos + offset, col, st.IntensityOf(src), range, plugin.Scanner.RoomLightParent, shape, sc.X, yaw, pitch, ft, fo);
         if (addr == 0) { customMsg = "Failed: " + c.Status; return 0; }
 
+        // The copy keeps the name and takes the next free number: "Light 1" -> "Light 3" if "Light 2" exists.
         var used = new HashSet<string>(st.Names.Values);
-        var baseName = st.NameOf(src);
-        var nm = baseName + " copy";
-        for (var i = 2; used.Contains(nm); i++) nm = $"{baseName} copy {i}";
-        st.Names[addr] = nm;
+        var srcName = st.NameOf(src);
+        var mt = System.Text.RegularExpressions.Regex.Match(srcName, @"^(.*?)\s*(\d+)$");
+        var baseName = mt.Success && mt.Groups[1].Value.Length > 0 ? mt.Groups[1].Value : srcName;
+        var n = mt.Success && mt.Groups[1].Value.Length > 0 ? 1 : 2;
+        while (used.Contains($"{baseName} {n}")) n++;
+        st.Names[addr] = $"{baseName} {n}";
 
         var nf = st.FxOf(addr);
         nf.On = f.On; nf.Period = f.Period; nf.Wave = f.Wave; nf.Base = col;
@@ -350,6 +359,7 @@ public sealed class MainWindow : Window
         var addr = c.Create(pp + new Vector3(0f, customH, 0f), customRgb, customInt, customRange, plugin.Scanner.RoomLightParent, (uint)customShape, customLen, customYaw, customPitch, (uint)customFalloffType, customFalloff);
         if (addr == 0) { customMsg = "Failed: " + c.Status; choosingType = false; return; }
         plugin.Store.Names[addr] = plugin.Store.NewName();
+        if (plugin.Config.Categories.Contains(selectedFolder)) plugin.Store.SetCategory(addr, selectedFolder);
         openGroups.Add("__cat:" + plugin.Store.CategoryOf(addr));
         customMsg = "";
         BeginEdit(addr);
@@ -365,7 +375,6 @@ public sealed class MainWindow : Window
             DrawSyncChip();
             return;
         }
-        if (editing) { DrawSyncChip(); return; }
         if (!choosingType)
         {
             if (PrimaryBtn(FontAwesomeIcon.Plus, "Add light", "addlight")) choosingType = true;
@@ -996,6 +1005,7 @@ public sealed class MainWindow : Window
             if (cfg.Categories.Count > 1)
             {
                 cfg.Categories.Remove(d);
+                if (selectedFolder == d) selectedFolder = cfg.Categories[0];
                 foreach (var k in cfg.LightCategory.Where(kv => kv.Value == d).Select(kv => kv.Key).ToList()) cfg.LightCategory.Remove(k);
                 plugin.Save();
             }
@@ -1042,6 +1052,7 @@ public sealed class MainWindow : Window
         cfg.Categories[i] = name;
         foreach (var k in cfg.LightCategory.Where(kv => kv.Value == old).Select(kv => kv.Key).ToList()) cfg.LightCategory[k] = name;
         if (openGroups.Remove("__cat:" + old)) openGroups.Add("__cat:" + name);
+        if (selectedFolder == old) selectedFolder = name;
         plugin.Save();
     }
 
@@ -1060,7 +1071,10 @@ public sealed class MainWindow : Window
         var x1 = x0 + ImGui.GetContentRegionAvail().X;
         var dl = ImGui.GetWindowDrawList();
         dl.AddRectFilled(new Vector2(x0 - 3f, top - 3f), new Vector2(x1, top + ImGui.GetFrameHeight() + 3f),
-            ImGui.GetColorU32(new Vector4(AccentDim.X, AccentDim.Y, AccentDim.Z, 0.30f)), 5f);
+            ImGui.GetColorU32(new Vector4(AccentDim.X, AccentDim.Y, AccentDim.Z, selectedFolder == cat ? 0.75f : 0.30f)), 5f);
+        if (selectedFolder == cat)
+            dl.AddRect(new Vector2(x0 - 3f, top - 3f), new Vector2(x1, top + ImGui.GetFrameHeight() + 3f),
+                ImGui.GetColorU32(Accent), 5f);
 
         if (ImGui.SmallButton($"{(open ? "v" : ">")}##go{cat}"))
         {
@@ -1080,6 +1094,8 @@ public sealed class MainWindow : Window
         ImGui.PopStyleColor();
         if (clicked)
         {
+            selectedFolder = cat;
+            selectedLight = 0;
             if (open) openGroups.Remove(gid); else openGroups.Add(gid);
         }
         if (addrs.Length > 0)
@@ -1114,10 +1130,14 @@ public sealed class MainWindow : Window
             var on = st.IsOn(a);
             if (ImGui.Checkbox($"##mon{a}", ref on)) st.SetOn(a, on);
             ImGui.SameLine();
-            ImGui.Selectable($"{st.NameOf(a)}##mname{a}", editing && customSel == a, ImGuiSelectableFlags.None, new Vector2(GroupNameW - 24f, 0f));
+            ImGui.Selectable($"{st.NameOf(a)}##mname{a}", selectedLight == a, ImGuiSelectableFlags.None, new Vector2(GroupNameW - 24f, 0f));
             if (ImGui.IsItemActive() && ImGui.IsMouseDragging(ImGuiMouseButton.Left, 6f)) dragAddr = a;
-            if (ImGui.IsItemDeactivated() && ImGui.IsItemHovered() && dragAddr == 0) BeginEdit(a);
-            Tip("Click to edit, drag to move into another folder");
+            if (ImGui.IsItemDeactivated() && ImGui.IsItemHovered() && dragAddr == 0)
+            {
+                selectedLight = a;
+                selectedFolder = cat;
+            }
+            Tip("Click to select (new lights go into its folder), drag to move into another folder");
             ImGui.SameLine();
             var inten = st.IntensityOf(a);
             ImGui.SetNextItemWidth(110f);
@@ -1130,6 +1150,10 @@ public sealed class MainWindow : Window
             ImGui.SameLine();
             var rgb = fx.On;
             if (ImGui.Checkbox($"RGB##mrgb{a}", ref rgb)) st.SetRainbow(a, rgb);
+            ImGui.SameLine();
+            if (IconBtn(FontAwesomeIcon.Pen, "Edit this light", "edt" + a)) BeginEdit(a);
+            ImGui.SameLine();
+            if (IconBtn(FontAwesomeIcon.Copy, "Duplicate this light", "dup" + a)) DuplicateLight(a);
             dropRects.Add((new Vector2(wp.X, rowTop - 2f), new Vector2(wp.X + ww, ImGui.GetCursorScreenPos().Y), cat));
         }
         ImGui.Unindent(24f);
@@ -1314,36 +1338,60 @@ public sealed class MainWindow : Window
             DrawMarker(lamps.FirstOrDefault(x => x.Key == pinnedKey));
     }
 
+    private sealed class StyleScope : IDisposable
+    {
+        private readonly List<IDisposable> items = new();
+        public void Add(IDisposable d) => items.Add(d);
+        public void Dispose()
+        {
+            for (var i = items.Count - 1; i >= 0; i--) items[i].Dispose();
+        }
+    }
+
+    // Global look shared by the main window and the editor window.
+    private static StyleScope PushWindowStyle()
+    {
+        var s = new StyleScope();
+        s.Add(ImRaii.PushStyle(ImGuiStyleVar.FrameRounding, 5f));
+        s.Add(ImRaii.PushStyle(ImGuiStyleVar.GrabRounding, 5f));
+        s.Add(ImRaii.PushStyle(ImGuiStyleVar.ChildRounding, 6f));
+        s.Add(ImRaii.PushStyle(ImGuiStyleVar.FramePadding, new Vector2(8f, 5f)));
+        s.Add(ImRaii.PushStyle(ImGuiStyleVar.ItemSpacing, new Vector2(8f, 7f)));
+        s.Add(ImRaii.PushColor(ImGuiCol.CheckMark, Accent));
+        s.Add(ImRaii.PushColor(ImGuiCol.SliderGrab, Accent));
+        s.Add(ImRaii.PushColor(ImGuiCol.SliderGrabActive, Accent * new Vector4(1.15f, 1.15f, 1.15f, 1f)));
+        s.Add(ImRaii.PushColor(ImGuiCol.TabActive, AccentDim));
+        s.Add(ImRaii.PushColor(ImGuiCol.TabHovered, Accent * new Vector4(0.85f, 0.85f, 0.85f, 1f)));
+        s.Add(ImRaii.PushColor(ImGuiCol.Header, AccentDim * new Vector4(1f, 1f, 1f, 0.55f)));
+        s.Add(ImRaii.PushColor(ImGuiCol.HeaderHovered, AccentDim * new Vector4(1f, 1f, 1f, 0.8f)));
+        s.Add(ImRaii.PushColor(ImGuiCol.HeaderActive, AccentDim));
+        s.Add(ImRaii.PushColor(ImGuiCol.TextDisabled, Muted));
+        return s;
+    }
+
+    // Content of the separate "Edit light" window.
+    internal void DrawEditorContent()
+    {
+        using var styleScope = PushWindowStyle();
+        if (!editing) { ImGui.TextColored(Muted, "No light selected."); return; }
+        DrawLightEditor();
+    }
+
+    internal void EndEditFromWindow() => EndEdit();
+
+    public LightEditorWindow? Editor { get; set; }
+
     public override void Draw()
     {
         var lamps = plugin.Scanner.Lamps;
 
-        // Global look of the window.
-        using var v1 = ImRaii.PushStyle(ImGuiStyleVar.FrameRounding, 5f);
-        using var v2 = ImRaii.PushStyle(ImGuiStyleVar.GrabRounding, 5f);
-        using var v3 = ImRaii.PushStyle(ImGuiStyleVar.ChildRounding, 6f);
-        using var v4 = ImRaii.PushStyle(ImGuiStyleVar.FramePadding, new Vector2(8f, 5f));
-        using var v5 = ImRaii.PushStyle(ImGuiStyleVar.ItemSpacing, new Vector2(8f, 7f));
-        using var k1 = ImRaii.PushColor(ImGuiCol.CheckMark, Accent);
-        using var k2 = ImRaii.PushColor(ImGuiCol.SliderGrab, Accent);
-        using var k3 = ImRaii.PushColor(ImGuiCol.SliderGrabActive, Accent * new Vector4(1.15f, 1.15f, 1.15f, 1f));
-        using var k4 = ImRaii.PushColor(ImGuiCol.TabActive, AccentDim);
-        using var k5 = ImRaii.PushColor(ImGuiCol.TabHovered, Accent * new Vector4(0.85f, 0.85f, 0.85f, 1f));
-        using var k6 = ImRaii.PushColor(ImGuiCol.Header, AccentDim * new Vector4(1f, 1f, 1f, 0.55f));
-        using var k7 = ImRaii.PushColor(ImGuiCol.HeaderHovered, AccentDim * new Vector4(1f, 1f, 1f, 0.8f));
-        using var k8 = ImRaii.PushColor(ImGuiCol.HeaderActive, AccentDim);
-        using var k9 = ImRaii.PushColor(ImGuiCol.TextDisabled, Muted);
+        using var styleScope = PushWindowStyle();
 
         if (!ImGui.BeginTabBar("##tabs")) return;
 
         if (ImGui.BeginTabItem("Lights"))
         {
             DrawAddLight();
-            if (editing)
-            {
-                DrawLightEditor();
-                ImGui.Separator();
-            }
             if (lamps.Count == 0 && plugin.Custom.Created.Count == 0)
                 ImGui.TextWrapped("No lamp found. Go to your apartment (housing interior).");
             else
