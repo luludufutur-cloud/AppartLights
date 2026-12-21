@@ -288,8 +288,17 @@ public sealed class MainWindow : Window
     private void DuplicateLight(nint src) => StartEditing(CloneLight(src, Vector3.Zero));
 
     // New light next to `src`, to its left (sign -1) or right (+1) as you see it on screen.
-    private void SpawnBeside(nint src, int sign) =>
-        StartEditing(CloneLight(src, ScreenRight(plugin.Custom.GetPosition(src)) * (spawnStep * sign)));
+    // The new light is placed along the light's own axis (not the world's), so LED strips line up end to end:
+    // for a line the offset is exactly its length, for the other shapes it is the chosen step.
+    private void SpawnBeside(nint src, int sign)
+    {
+        var c = plugin.Custom;
+        c.GetRender(src, out var shape, out _);
+        c.GetTransform(src, out _, out var rot, out var sc);
+        var ax = Vector3.Transform(Vector3.UnitX, rot);
+        var dist = shape == 5 ? sc.X : spawnStep;
+        StartEditing(CloneLight(src, ax * (dist * sign)));
+    }
 
     // Copy / paste of one value between lights (colour, intensity, range, falloff).
     private bool clipCol, clipInt, clipRange, clipFall;
@@ -1131,6 +1140,7 @@ public sealed class MainWindow : Window
             if (ImGui.Checkbox($"##mon{a}", ref on)) st.SetOn(a, on);
             ImGui.SameLine();
             ImGui.Selectable($"{st.NameOf(a)}##mname{a}", selectedLight == a, ImGuiSelectableFlags.None, new Vector2(GroupNameW - 24f, 0f));
+            if (ImGui.IsItemHovered()) plugin.Gizmo.HoverTarget = a;
             if (ImGui.IsItemActive() && ImGui.IsMouseDragging(ImGuiMouseButton.Left, 6f)) dragAddr = a;
             if (ImGui.IsItemDeactivated() && ImGui.IsItemHovered() && dragAddr == 0)
             {

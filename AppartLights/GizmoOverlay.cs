@@ -17,6 +17,7 @@ public sealed unsafe class GizmoOverlay
 {
     private readonly Plugin plugin;
     public nint Target;
+    public nint HoverTarget;                      // light hovered in the list: outlined like a vanilla prop
     public bool Enabled;
     public ImGuizmoOperation Op = ImGuizmoOperation.Translate;
     public ImGuizmoMode Mode = ImGuizmoMode.World;
@@ -62,9 +63,15 @@ public sealed unsafe class GizmoOverlay
     // Contour de la lumiere : forme, direction et portee, pour la placer plus facilement.
     private void DrawOutline()
     {
-        if (!Outline || Target == 0 || !plugin.Custom.Created.Contains(Target)) return;
-        if (!plugin.Custom.GetRender(Target, out var shape, out var range)) return;
-        plugin.Custom.GetTransform(Target, out var pos, out var rot, out var scale);
+        if (Outline) DrawOutlineOf(Target);
+        if (HoverTarget != Target || !Outline) DrawOutlineOf(HoverTarget);
+    }
+
+    private void DrawOutlineOf(nint addr)
+    {
+        if (addr == 0 || !plugin.Custom.Created.Contains(addr)) return;
+        if (!plugin.Custom.GetRender(addr, out var shape, out var range)) return;
+        plugin.Custom.GetTransform(addr, out var pos, out var rot, out var scale);
         var ax = Vector3.Transform(Vector3.UnitX, rot);
         var ay = Vector3.Transform(Vector3.UnitY, rot);
         var az = Vector3.Transform(Vector3.UnitZ, rot);
@@ -129,6 +136,7 @@ public sealed unsafe class GizmoOverlay
     {
         try { DrawPicto(); } catch (Exception e) { Plugin.Log.Error(e, "Picto"); }
         try { DrawOutline(); } catch (Exception e) { Plugin.Log.Error(e, "Outline"); }
+        HoverTarget = 0; // set again each frame by the list while a row is hovered
         if (!Enabled || Target == 0 || !plugin.Custom.Created.Contains(Target)) return;
         var sc = GetSceneCamera();
         if (sc == null || sc->RenderCamera == null) return;
