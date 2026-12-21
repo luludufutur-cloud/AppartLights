@@ -138,7 +138,7 @@ public sealed unsafe class CustomLights : IDisposable
     private static Quaternion Rot(float yawDeg, float pitchDeg)
         => Quaternion.CreateFromYawPitchRoll(yawDeg * MathF.PI / 180f, pitchDeg * MathF.PI / 180f, 0f);
 
-    public void Update(nint addr, Vector3 rgb, float intensity, float range, float length = 1f, float yawDeg = 0f, float pitchDeg = 0f, uint falloffType = 1, float falloff = 1.1f)
+    public void Update(nint addr, Vector3 rgb, float intensity, float range, float length = 1f, float yawDeg = 0f, float pitchDeg = 0f, uint falloffType = 1, float falloff = 1.1f, Quaternion? rot = null)
     {
         if (!Created.Contains(addr)) return;
         var r = ((SceneLightEx*)addr)->RenderLight;
@@ -151,7 +151,7 @@ public sealed unsafe class CustomLights : IDisposable
         r->Falloff = falloff;
         var sl = (SceneLightEx*)addr;
         sl->Transform.Scale = new Vector3(length, 1f, 1f);
-        sl->Transform.Rotation = Rot(yawDeg, pitchDeg);
+        sl->Transform.Rotation = rot ?? Rot(yawDeg, pitchDeg);
         *(ulong*)(addr + 56) |= 2u;
         try { MakeVisible((SceneLightEx*)addr); } catch (Exception e) { Plugin.Log.Error(e, "MakeVisible"); }
     }

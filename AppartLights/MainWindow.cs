@@ -164,6 +164,7 @@ public sealed class MainWindow : Window
     private int customFalloffType = 2;
     private float customFalloff = 1.1f;
     private float customLen = 3f, customYaw, customPitch;
+    private Quaternion customRot = Quaternion.Identity;   // exact rotation (kept as is unless the Orientation / Tilt sliders move)
 
     private void SelectLight(nint addr)
     {
@@ -179,6 +180,7 @@ public sealed class MainWindow : Window
         customYaw = MathF.Atan2(fwd.X, fwd.Z) * 180f / MathF.PI;
         customPitch = MathF.Asin(Math.Clamp(-fwd.Y, -1f, 1f)) * 180f / MathF.PI;
         customLen = sc.X;
+        customRot = rot;
     }
 
     // ---------- custom lights: add / edit ----------
@@ -248,7 +250,7 @@ public sealed class MainWindow : Window
     }
 
     // A new light with the same settings as `src` (colour, intensity, range, shape, rainbow, on/off, category).
-    private nint CloneLight(nint src, Vector3 offset)
+    private nint CloneLight(nint src, Vector3 offset, Quaternion? newRot = null)
     {
         EnsureFolder();
         var c = plugin.Custom;
@@ -261,6 +263,7 @@ public sealed class MainWindow : Window
         var col = f.On ? f.Base : rgb;
         var addr = c.Create(pos + offset, col, st.IntensityOf(src), range, plugin.Scanner.RoomLightParent, shape, sc.X, yaw, pitch, ft, fo);
         if (addr == 0) { customMsg = "Failed: " + c.Status; return 0; }
+        c.SetTransform(addr, pos + offset, newRot ?? rot, sc); // exact rotation, not just yaw / pitch
 
         // The copy keeps the name and takes the next free number: "Light 1" -> "Light 3" if "Light 2" exists.
         var used = new HashSet<string>(st.Names.Values);
@@ -298,6 +301,29 @@ public sealed class MainWindow : Window
         var ax = Vector3.Transform(Vector3.UnitX, rot);
         var dist = shape == 5 ? sc.X : spawnStep;
         StartEditing(CloneLight(src, ax * (dist * sign)));
+    }
+
+    // Next segment of a strip: starts where this bar ends. dir: 0 straight, 1 left, 2 right, 3 up, 4 down (90 degree corners).
+    private void ExtendStrip(nint src, int dir)
+    {
+        var c = plugin.Custom;
+        c.GetTransform(src, out var pos, out var rot, out var sc);
+        var ax = Vector3.Normalize(Vector3.Transform(Vector3.UnitX, rot));
+        var turn = Quaternion.Identity;
+        const float quarter = MathF.PI / 2f;
+        if (dir == 1 || dir == 2) turn = Quaternion.CreateFromAxisAngle(Vector3.UnitY, dir == 1 ? quarter : -quarter);
+        else if (dir == 3 || dir == 4)
+        {
+            var axis = Vector3.Cross(ax, Vector3.UnitY);
+            axis = axis.LengthSquared() > 1e-6f ? Vector3.Normalize(axis) : Vector3.Normalize(Vector3.Transform(Vector3.UnitZ, rot));
+            turn = Quaternion.CreateFromAxisAngle(axis, dir == 3 ? quarter : -quarter);
+        }
+        var newRot = Quaternion.Normalize(Quaternion.Concatenate(rot, turn));
+        var nax = Vector3.Normalize(Vector3.Transform(Vector3.UnitX, newRot));
+        var half = sc.X * 0.5f;
+        // new centre = end of this bar + half a bar along the new direction
+        var offset = ax * half + nax * half;
+        StartEditing(CloneLight(src, offset, newRot));
     }
 
     // Copy / paste of one value between lights (colour, intensity, range, falloff).
@@ -500,6 +526,7 @@ public sealed class MainWindow : Window
             customYaw = MathF.Atan2(fwd.X, fwd.Z) * 180f / MathF.PI;
             customPitch = MathF.Asin(Math.Clamp(-fwd.Y, -1f, 1f)) * 180f / MathF.PI;
             customLen = gs.X;
+            customRot = gr;
         }
 
         var changed = pendingUpdate;
@@ -524,8 +551,10 @@ public sealed class MainWindow : Window
                 var pp = Plugin.ObjectTable.LocalPlayer?.Position ?? default;
                 c.SetPosition(customSel, pp + new Vector3(0f, customH, 0f));
             }
-            changed |= SliderRow("Orientation", ref customYaw, -180f, 180f, "%.0f deg", "Rotation around the vertical axis.");
-            changed |= SliderRow("Tilt", ref customPitch, -90f, 90f, "%.0f deg", "Up / down angle.");
+            var rotMoved = SliderRow("Orientation", ref customYaw, -180f, 180f, "%.0f deg", "Rotation around the vertical axis.");
+            rotMoved |= SliderRow("Tilt", ref customPitch, -90f, 90f, "%.0f deg", "Up / down angle.");
+            if (rotMoved) customRot = Quaternion.CreateFromYawPitchRoll(customYaw * MathF.PI / 180f, customPitch * MathF.PI / 180f, 0f);
+            changed |= rotMoved;
             if (customShape == 5) changed |= SliderRow("Length", ref customLen, 0.2f, 20f, "%.1f m");
 
             ImGui.AlignTextToFramePadding();
@@ -541,6 +570,27 @@ public sealed class MainWindow : Window
             ImGui.InputFloat("##step", ref spawnStep, 0f, 0f, "%.1f m", ImGuiInputTextFlags.None);
             spawnStep = Math.Clamp(spawnStep, 0.1f, 50f);
             Tip("Distance between the two lights.");
+
+            if (customShape == 5)
+            {
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextUnformatted("Next segment");
+                ImGui.SameLine(LabelW);
+                if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.Plus, "Straight")) { ExtendStrip(customSel, 0); return; }
+                Tip("New bar that starts where this one ends, same direction.");
+                ImGui.SameLine();
+                if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.ArrowLeft, "Left##nx")) { ExtendStrip(customSel, 1); return; }
+                Tip("New bar at the end of this one, turning left by 90 degrees (horizontal corner).");
+                ImGui.SameLine();
+                if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.ArrowRight, "Right##nx")) { ExtendStrip(customSel, 2); return; }
+                Tip("New bar at the end of this one, turning right by 90 degrees (horizontal corner).");
+                ImGui.SameLine();
+                if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.ArrowUp, "Up")) { ExtendStrip(customSel, 3); return; }
+                Tip("New bar at the end of this one, going up by 90 degrees.");
+                ImGui.SameLine();
+                if (ImGuiComponents.IconButtonWithText(FontAwesomeIcon.ArrowDown, "Down")) { ExtendStrip(customSel, 4); return; }
+                Tip("New bar at the end of this one, going down by 90 degrees.");
+            }
         }
 
         if (ImGui.CollapsingHeader("Color", ImGuiTreeNodeFlags.DefaultOpen))
@@ -583,7 +633,7 @@ public sealed class MainWindow : Window
         {
             var offNow = !store.IsOn(customSel);
             if (offNow) store.FxOf(customSel).RealIntensity = customInt;
-            c.Update(customSel, customRgb, offNow ? 0f : customInt, customRange, customLen, customYaw, customPitch, (uint)customFalloffType, customFalloff);
+            c.Update(customSel, customRgb, offNow ? 0f : customInt, customRange, customLen, customYaw, customPitch, (uint)customFalloffType, customFalloff, customRot);
         }
 
         if (ImGui.CollapsingHeader("Display (LED bar, outline)"))
