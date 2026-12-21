@@ -100,11 +100,12 @@ public sealed unsafe class LightStore
         Names.Remove(addr); Fx.Remove(addr); ids.Remove(addr);
     }
 
-    // Category of a custom light ("" = the default group "My lights").
+    // Folder of a custom light. A light without a (valid) folder is in the first folder.
     public string CategoryOf(nint addr)
     {
         var cfg = plugin.Config;
-        return cfg.LightCategory.TryGetValue(IdOf(addr), out var c) && cfg.Categories.Contains(c) ? c : "";
+        if (cfg.LightCategory.TryGetValue(IdOf(addr), out var c) && cfg.Categories.Contains(c)) return c;
+        return cfg.Categories.Count > 0 ? cfg.Categories[0] : "";
     }
 
     public void SetCategory(nint addr, string cat)

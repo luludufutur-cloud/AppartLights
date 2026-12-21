@@ -83,6 +83,7 @@ public class Configuration : IPluginConfiguration
     public List<Preset> Presets { get; set; } = new();
     // Categories of custom lights (local to this player: not shared through the relay).
     public List<string> Categories { get; set; } = new();
+    public bool CategoriesMigrated { get; set; } // "My lights" became a normal, deletable folder
     public Dictionary<string, string> LightCategory { get; set; } = new(); // light id -> category
 
     // Synchronisation avec d'autres joueurs (relais, voir dossier "server").

@@ -52,6 +52,12 @@ public sealed class Plugin : IDalamudPlugin
             Config.DefaultRoomId = old.Id;
             Save();
         }
+        if (!Config.CategoriesMigrated)
+        {
+            if (!Config.Categories.Contains("My lights")) Config.Categories.Insert(0, "My lights");
+            Config.CategoriesMigrated = true;
+            Save();
+        }
         Sync.Refresh();
         mainWindow = new MainWindow(this);
         windowSystem.AddWindow(mainWindow);
