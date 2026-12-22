@@ -1274,6 +1274,38 @@ public sealed class MainWindow : Window
             if (child.Success)
             {
                 if (q.Length == 0) DrawCustomGroups();
+
+                // The lights of the apartment itself (vanilla) live in their own folder.
+                var vOpen = q.Length > 0 || openGroups.Contains("__vanilla");
+                if (groups.Count > 0 && q.Length == 0)
+                {
+                    ImGui.Dummy(new Vector2(0f, 6f));
+                    var vTop = ImGui.GetCursorScreenPos().Y;
+                    var vx0 = ImGui.GetCursorScreenPos().X;
+                    var vx1 = vx0 + ImGui.GetContentRegionAvail().X;
+                    ImGui.GetWindowDrawList().AddRectFilled(new Vector2(vx0 - 3f, vTop - 3f), new Vector2(vx1, vTop + ImGui.GetFrameHeight() + 3f),
+                        ImGui.GetColorU32(new Vector4(AccentDim.X, AccentDim.Y, AccentDim.Z, 0.30f)), 5f);
+                    if (ImGui.SmallButton($"{(vOpen ? "v" : ">")}##govanilla"))
+                    {
+                        if (vOpen) openGroups.Remove("__vanilla"); else openGroups.Add("__vanilla");
+                    }
+                    ImGui.SameLine();
+                    var von = view.All(IsOn);
+                    if (ImGui.Checkbox("##gonvanilla", ref von)) Bulk(view, s => s.On = von);
+                    Tip("Turn all the vanilla lights on / off");
+                    ImGui.SameLine();
+                    ImGui.PushStyleColor(ImGuiCol.Text, Accent);
+                    var vClicked = ImGui.Selectable($"Vanilla  ({view.Count})##gnvanilla", false, ImGuiSelectableFlags.None, new Vector2(GroupNameW, 0f));
+                    ImGui.PopStyleColor();
+                    if (vClicked)
+                    {
+                        if (vOpen) openGroups.Remove("__vanilla"); else openGroups.Add("__vanilla");
+                    }
+                    Tip("The lights and furniture that come with the apartment.");
+                }
+                var vIndented = q.Length == 0 && vOpen && groups.Count > 0;
+                if (vIndented) ImGui.Indent(12f);
+                if (vOpen)
                 foreach (var g in groups)
                 {
                     var items = g.Items;
@@ -1395,6 +1427,7 @@ public sealed class MainWindow : Window
                     ImGui.Unindent(24f);
                     ImGui.Spacing();
                 }
+                if (vIndented) ImGui.Unindent(12f);
             }
         }
 
