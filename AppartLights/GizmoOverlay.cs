@@ -20,7 +20,7 @@ public sealed unsafe class GizmoOverlay
     public nint HoverTarget;                      // light hovered in the list: outlined like a vanilla prop
     public bool Enabled;
     public ImGuizmoOperation Op = ImGuizmoOperation.Translate;
-    public ImGuizmoMode Mode = ImGuizmoMode.World;
+    public ImGuizmoMode Mode = ImGuizmoMode.Local;   // the gizmo follows the light's own rotation
     public bool Outline = true;
     public bool PictoBar = true;                  // test Pictomancy : trait 3D cache par les murs
     public bool PictoHideBehindWalls = true;
@@ -121,6 +121,7 @@ public sealed unsafe class GizmoOverlay
         foreach (var addr in plugin.Custom.Created.ToArray())
         {
             if (!plugin.Custom.GetRender(addr, out var shape, out _) || shape != 5) continue;
+            if (!plugin.Store.IsOn(addr)) continue; // light switched off: its LED bar disappears too
             plugin.Custom.GetTransform(addr, out var pos, out var rot, out var scale);
             var half = Vector3.Transform(Vector3.UnitX, rot) * (scale.X * 0.5f);
             var a = pos - half;

@@ -3,7 +3,7 @@
   <PropertyGroup>
     <NoWarn>$(NoWarn);NU1902;NU1903</NoWarn>
     <AssemblyName>AppartLights</AssemblyName>
-    <Version>0.7.1</Version>
+    <Version>0.7.2</Version>
     <Description>Controle les lumieres des meubles d'un appartement FFXIV, avec synchronisation optionnelle.</Description>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
